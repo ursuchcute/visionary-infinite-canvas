@@ -19,7 +19,7 @@
         "test:canvas-composer-controls": "node scripts/test-canvas-composer-controls.mjs",
         "test:canvas-reference-connections": "node scripts/test-canvas-reference-connections.mjs",
         "test:hosted-runtime-contract": "node scripts/test-hosted-runtime-contract.mjs",
-        "test:release": "npm run test:canvas-header-ui && npm run test:canvas-composer-controls && npm run test:canvas-reference-connections && npm run test:hosted-runtime-contract && npm run test:hosted-image-delivery && npm run test:hosted-recovery-graph && npm run test:hosted-video && npm run test:hosted-math-dependency",
+        "test:release": "npm run test:canvas-header-ui && npm run test:canvas-composer-controls && npm run test:canvas-reference-connections && npm run test:hosted-runtime-contract && npm run test:hosted-image-delivery && npm run test:hosted-recovery-graph && npm run test:hosted-video && npm run test:hosted-math-dependency && node scripts/test-hosted-preflight-errors.mjs",
         "typecheck": "tsc --noEmit",
         "benchmark:canvas": "node scripts/canvas-benchmark.mjs",
         "start": "vite preview --host 0.0.0.0 --port 3000",

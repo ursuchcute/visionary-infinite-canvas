@@ -75,7 +75,7 @@ assert.match(hostClient, /\[404, 405\]\.includes\(error\.status\)/);
 assert.match(hostClient, /error\.status >= 400 && error\.status < 500 && !\[404, 405\]\.includes\(error\.status\)/);
 assert.match(hostClient, /if \(isAbortError\(error\)\) throw error/);
 assert.match(hostClient, /temporary ticket outage/);
-assert.match(hostClient, /return buildImageFormData\(request, references, signal\)/);
+assert.match(hostClient, /return buildImageFormData\(request, references, signal, stage\)/);
 assert.match(hostClient, /new FormData\(\)/);
 assert.match(hostClient, /saveHostOperation\(\{/);
 assert.ok((hostClient.match(/options\?\.hostAdmissionGroupId \|\| context\.clientOperationId/g) || []).length >= 3);

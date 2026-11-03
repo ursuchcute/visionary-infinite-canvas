@@ -420,3 +420,38 @@ handleFetch = async () =>
     );
 await assert.rejects(storageApi.uploadImage("/media/paid", { timeoutMs: 20 }), { name: "TimeoutError" });
 console.log("Hosted image delivery fault scenarios passed (stalled delivery, fair batches, durable ACK retry, cancellation, stale response, JSON/body timeout, single admission, late storage cleanup, quota, invalid media, session expiry).");
+
+// Real submit preparation must preserve its error and never POST paid work.
+globalThis.document.cookie = "visionary_canvas_csrf=test";
+const preflightEvents = [];
+handleFetch = async (url, init) => {
+    assert.equal(url, '/api/canvas/v1/diagnostics/image-preflight');
+    preflightEvents.push(JSON.parse(init.body));
+    return new Response(null, { status: 204 });
+};
+const missingContext = {projectId:'preflight-check',nodeId:'missing',clientOperationId:'image-missing'};
+await assert.rejects(api.requestVisionaryHostImage(missingContext, 'private prompt', {model:'gpt-image-2'}, [{dataUrl:'',name:'private.png',type:'image/png'}]), /参考图片已丢失/);
+await tick();
+assert.equal(preflightEvents.length,1);
+assert.equal(preflightEvents[0].stage,'reference_read');
+assert.equal(preflightEvents[0].code,'reference_missing');
+assert.equal(JSON.stringify(preflightEvents).includes('private'),false);
+assert.deepEqual(await api.listHostOperations('preflight-check'),[]);
+// A telemetry network failure cannot replace the original preparation error.
+handleFetch = async () => { throw new TypeError('Failed to fetch'); };
+await assert.rejects(api.requestVisionaryHostImage({...missingContext,clientOperationId:'image-missing-2'}, '', {model:'gpt-image-2'}, [{dataUrl:'',name:'ref',type:'image/png'}]), /参考图片已丢失/);
+await tick();
+console.log('Preflight submission failure preserves error, emits safe diagnostics and never creates paid work.');
+
+handleFetch = async (url, init) => { assert.equal(url, '/api/canvas/v1/diagnostics/image-preflight'); preflightEvents.push(JSON.parse(init.body)); return new Response(null,{status:204}); };
+await assert.rejects(api.requestVisionaryHostImage({...missingContext,clientOperationId:'image-quota'}, '', {model:'gpt-image-2'}, [], {onHostOperationTargetReady: async () => { throw new DOMException('private storage path','QuotaExceededError'); }}), {name:'QuotaExceededError'});
+await tick();
+assert.equal(preflightEvents.at(-1).stage,'local_persist');
+assert.equal(preflightEvents.at(-1).code,'quota');
+await assert.rejects(api.requestVisionaryHostImage({...missingContext,clientOperationId:'image-compression'}, '', {model:'gpt-image-2'}, [{dataUrl:'data:image/png;base64,AQ==',name:'ref',type:'image/png'}]), /unused/);
+await tick();assert.equal(preflightEvents.at(-1).stage,'reference_compress');
+const beforeCancel=preflightEvents.length;
+const cancel = new AbortController();cancel.abort();
+await assert.rejects(api.requestVisionaryHostImage({...missingContext,clientOperationId:'image-cancel'}, '', {model:'gpt-image-2'}, [], {signal:cancel.signal}));
+await tick();assert.equal(preflightEvents.length,beforeCancel);
+console.log('Actual local persistence, compression and cancellation preflight regressions passed.');

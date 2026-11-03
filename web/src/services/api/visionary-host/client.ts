@@ -1,3 +1,4 @@
+import { createImagePreflightDiagnostic, type ImagePreflightStage } from "./preflight-diagnostics";
 import localforage from "localforage";
 
 import { getImageBlob, resolveImageUrl } from "@/services/image-storage";
@@ -191,41 +192,50 @@ export async function requestVisionaryHostImage(context: VisionaryHostRequestCon
     const request = buildImageRequest(context, prompt, parameters);
     const admissionNodeId = options?.hostAdmissionNodeId || context.nodeId;
     const admissionGroupId = options?.hostAdmissionGroupId || context.clientOperationId;
-    const body = await withHostNodeAdmissionLock(context, options, async () => {
-        // Keep preparation inside the cross-tab node lock. Compression/read
-        // failures still happen before a durable operation exists, while a
-        // second tab cannot race this preparation into another charge.
-        const preparedBody = references.length
-            ? await buildImageRequestBody(request, references, options?.signal)
-            : JSON.stringify(request);
-        throwIfAborted(options?.signal);
-        const now = Date.now();
-        await persistHostOperationPreflight(
-            context,
-            () =>
-                saveHostOperation({
-                    ...context,
-                    kind: "image",
-                    admissionNodeId,
-                    admissionGroupId,
-                    status: "preflight",
-                    createdAt: now,
-                    updatedAt: now,
-                }),
-            async () => {
-                if (!(await updateHostOperation(context.clientOperationId, { status: "submitting", error: undefined }))) {
-                    throw new Error("本地图片任务记录已丢失。");
-                }
-            },
-            async (error) => {
-                if (!(await updateHostOperation(context.clientOperationId, { status: "failed", error }))) {
-                    throw new Error("本地图片任务记录已丢失。");
-                }
-            },
-            options,
-        );
-        return preparedBody;
-    });
+    const diagnostic = createImagePreflightDiagnostic(context.clientOperationId, VISIONARY_RELEASE_VERSION, sendImagePreflightDiagnostic);
+    let body: string | FormData;
+    try {
+        body = await withHostNodeAdmissionLock(context, options, async () => {
+            // Keep preparation inside the cross-tab node lock. Compression/read
+            // failures still happen before a durable operation exists, while a
+            // second tab cannot race this preparation into another charge.
+            if (references.length) diagnostic.stage("reference_read");
+            const preparedBody = references.length
+                ? await buildImageRequestBody(request, references, options?.signal, diagnostic.stage)
+                : JSON.stringify(request);
+            throwIfAborted(options?.signal);
+            const now = Date.now();
+            diagnostic.stage("local_persist");
+            await persistHostOperationPreflight(
+                context,
+                () =>
+                    saveHostOperation({
+                        ...context,
+                        kind: "image",
+                        admissionNodeId,
+                        admissionGroupId,
+                        status: "preflight",
+                        createdAt: now,
+                        updatedAt: now,
+                    }),
+                async () => {
+                    if (!(await updateHostOperation(context.clientOperationId, { status: "submitting", error: undefined }))) {
+                        throw new Error("本地图片任务记录已丢失。");
+                    }
+                },
+                async (error) => {
+                    if (!(await updateHostOperation(context.clientOperationId, { status: "failed", error }))) {
+                        throw new Error("本地图片任务记录已丢失。");
+                    }
+                },
+                options,
+            );
+            return preparedBody;
+        });
+    } catch (error) {
+        if (!options?.signal?.aborted) diagnostic.fail(error);
+        throw error;
+    }
 
     let admitted = false;
     try {
@@ -269,6 +279,8 @@ export async function requestVisionaryHostImage(context: VisionaryHostRequestCon
     } catch (error) {
         if (error instanceof VisionaryHostTerminalOperationError) throw error;
         if (error instanceof VisionaryHostPreDispatchError) {
+            diagnostic.stage("admission");
+            diagnostic.fail(error);
             if (!(await updateHostOperation(context.clientOperationId, { status: "failed", error: error.message }))) {
                 throw new VisionaryHostOperationPendingError(context.clientOperationId, context.nodeId, "本地任务状态仍在确认，请勿重复生成。");
             }
@@ -683,7 +695,7 @@ function buildImageRequest(context: VisionaryHostRequestContext, prompt: string,
     };
 }
 
-async function buildImageRequestWithReferences(request: VisionaryHostImageRequest, references: ReferenceImage[], signal?: AbortSignal) {
+async function buildImageRequestWithReferences(request: VisionaryHostImageRequest, references: ReferenceImage[], signal?: AbortSignal, stage: (value: ImagePreflightStage) => void = () => undefined) {
     if (references.length > MAX_HOST_REFERENCE_IMAGES) throw new Error(`最多只能上传 ${MAX_HOST_REFERENCE_IMAGES} 张参考图。`);
     // Decode/compress one reference at a time. This keeps several large
     // canvas images from allocating full-size canvases concurrently. The
@@ -693,7 +705,7 @@ async function buildImageRequestWithReferences(request: VisionaryHostImageReques
     const blobs: Blob[] = [];
     for (const reference of references) {
         throwIfAborted(signal);
-        blobs.push(await referenceImageBlob(reference, targetBytes));
+        blobs.push(await referenceImageBlob(reference, targetBytes, stage));
     }
 
     const files = [];
@@ -707,6 +719,7 @@ async function buildImageRequestWithReferences(request: VisionaryHostImageReques
             fileHash: await hashBlobSha256(blob),
         });
     }
+    stage("reference_ticket");
     const prepared = await hostJson<VisionaryHostReferenceUploadResponse>("/reference-images/upload-urls", {
         method: "POST",
         body: JSON.stringify({ files }),
@@ -728,6 +741,7 @@ async function buildImageRequestWithReferences(request: VisionaryHostImageReques
         }
         if (!ticket.reused) {
             throwIfAborted(signal);
+            stage("reference_upload");
             const response = await fetch(ticket.uploadUrl, {
                 method: "PUT",
                 headers: ticket.headers || { "Content-Type": blob.type },
@@ -741,10 +755,10 @@ async function buildImageRequestWithReferences(request: VisionaryHostImageReques
     return { ...request, referenceImageRefs: storageRefs };
 }
 
-async function buildImageRequestBody(request: VisionaryHostImageRequest, references: ReferenceImage[], signal?: AbortSignal) {
+async function buildImageRequestBody(request: VisionaryHostImageRequest, references: ReferenceImage[], signal?: AbortSignal, stage: (value: ImagePreflightStage) => void = () => undefined) {
     if (referenceImageDirectUploadEnabled) {
         try {
-            return JSON.stringify(await buildImageRequestWithReferences(request, references, signal));
+            return JSON.stringify(await buildImageRequestWithReferences(request, references, signal, stage));
         } catch (error) {
             if (isAbortError(error)) throw error;
             if (error instanceof VisionaryHostApiError) {
@@ -757,10 +771,10 @@ async function buildImageRequestBody(request: VisionaryHostImageRequest, referen
             // legacy path persists these exact compressed bytes before queueing.
         }
     }
-    return buildImageFormData(request, references, signal);
+    return buildImageFormData(request, references, signal, stage);
 }
 
-async function buildImageFormData(request: VisionaryHostImageRequest, references: ReferenceImage[], signal?: AbortSignal) {
+async function buildImageFormData(request: VisionaryHostImageRequest, references: ReferenceImage[], signal?: AbortSignal, stage: (value: ImagePreflightStage) => void = () => undefined) {
     if (references.length > MAX_HOST_REFERENCE_IMAGES) throw new Error(`最多只能上传 ${MAX_HOST_REFERENCE_IMAGES} 张参考图。`);
     const form = new FormData();
     Object.entries(request).forEach(([key, value]) => {
@@ -770,7 +784,7 @@ async function buildImageFormData(request: VisionaryHostImageRequest, references
     const targetBytes = Math.min(6 * 1024 * 1024, Math.floor(MAX_HOST_REFERENCE_TOTAL_BYTES / Math.max(1, references.length)));
     for (let index = 0; index < references.length; index += 1) {
         throwIfAborted(signal);
-        const blob = await referenceImageBlob(references[index], targetBytes);
+        const blob = await referenceImageBlob(references[index], targetBytes, stage);
         form.append("images", blob, `reference-${index + 1}.${imageExtension(blob.type)}`);
     }
     return form;
@@ -789,14 +803,15 @@ async function hashBlobSha256(blob: Blob) {
     }
 }
 
-async function referenceImageBlob(image: ReferenceImage, targetBytes: number) {
+async function referenceImageBlob(image: ReferenceImage, targetBytes: number, stage: (value: ImagePreflightStage) => void = () => undefined) {
+    stage("reference_read");
     const cachedByTarget = preparedReferenceBlobs.get(image);
     const cached = cachedByTarget?.get(targetBytes);
     if (cached) return cached;
 
     const pending = (async () => {
         const stored = image.storageKey ? await getImageBlob(image.storageKey) : null;
-        if (stored) return prepareReferenceImageForUpload(assertImageBlob(stored), targetBytes);
+        if (stored) { stage("reference_compress"); return prepareReferenceImageForUpload(assertImageBlob(stored), targetBytes); }
         const source = image.dataUrl || (await resolveImageUrl(image.storageKey, image.url || ""));
         if (!source) throw new Error("参考图片已丢失，无法提交生成。");
         let blob: Blob;
@@ -805,6 +820,7 @@ async function referenceImageBlob(image: ReferenceImage, targetBytes: number) {
         } catch {
             throw new Error("参考图片读取失败，请重新上传后再试。");
         }
+        stage("reference_compress");
         return prepareReferenceImageForUpload(blob, targetBytes);
     })();
     const nextCache = cachedByTarget || new Map<number, Promise<Blob>>();
@@ -1111,6 +1127,20 @@ export async function hostJson<T>(path: string, init: RequestInit = {}) {
         if (!response.ok) throw responseError(response.status, isRecord(payload) ? payload : null, "画布服务请求失败。");
         return payload as T;
     });
+}
+
+let diagnosticInFlight = 0;
+async function sendImagePreflightDiagnostic(event: object) {
+    const csrf = readCookie(HOST_CSRF_COOKIE);
+    if (!csrf || diagnosticInFlight >= 2) return;
+    diagnosticInFlight++;
+    try {
+        await withRequestBudget(undefined, 3_000, async (signal) => {
+            const response = await fetch(`${HOST_API_ROOT}/diagnostics/image-preflight`, { method: "POST", credentials: "include", cache: "no-store", signal,
+                headers: { "Content-Type": "application/json", "X-Canvas-CSRF-Token": csrf }, body: JSON.stringify(event) });
+            await response.body?.cancel();
+        });
+    } finally { diagnosticInFlight--; }
 }
 
 async function hostResponse(path: string, init: RequestInit = {}) {

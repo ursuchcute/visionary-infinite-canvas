@@ -3235,6 +3235,7 @@ function InfiniteCanvasPage() {
                     let hasFailure = false;
                     let hasPending = false;
                     let hasDeliveryPending = false;
+                    let firstFailure = "";
                     await runWithConcurrency(targetIds, VISIONARY_HOSTED ? 2 : targetIds.length, async (targetId) => {
                         if (controller.signal.aborted) return false;
                         startGenerationRequest(targetId, nodeId, nodeId, controller);
@@ -3281,6 +3282,7 @@ function InfiniteCanvasPage() {
                             if (isGenerationCanceled(error)) return false;
                             const errorDetails = error instanceof Error ? error.message : "生成失败";
                             hasFailure = true;
+                            firstFailure ||= errorDetails;
                             setNodes((prev) => prev.map((node) => (node.id === targetId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } } : node)));
                         } finally {
                             finishGenerationRequest(targetId, controller);
@@ -3335,7 +3337,7 @@ function InfiniteCanvasPage() {
                         });
                         return;
                     }
-                    if (hasFailure) message.error(hasSuccess || hasPending ? "部分图片生成失败" : "全部图片生成失败");
+                    if (hasFailure) message.error(hasSuccess || hasPending ? "部分图片生成失败" : firstFailure || "全部图片生成失败");
                     setNodes((prev) =>
                         prev.map((node) =>
                             node.id === nodeId && isConfigNode
@@ -3344,7 +3346,7 @@ function InfiniteCanvasPage() {
                                       metadata: {
                                           ...node.metadata,
                                           status: hasSuccess ? NODE_STATUS_SUCCESS : hasPending ? NODE_STATUS_LOADING : NODE_STATUS_ERROR,
-                                          errorDetails: hasSuccess ? undefined : hasPending ? "正在确认服务端任务状态，请勿重复生成。" : hasDeliveryPending ? "图片已生成，等待领取原图。" : "全部图片生成失败",
+                                          errorDetails: hasSuccess ? undefined : hasPending ? "正在确认服务端任务状态，请勿重复生成。" : hasDeliveryPending ? "图片已生成，等待领取原图。" : node.metadata?.errorDetails || firstFailure || "全部图片生成失败",
                                       },
                                   }
                                 : node.id === nodeId && isEmptyImageNode
@@ -3353,7 +3355,7 @@ function InfiniteCanvasPage() {
                                         metadata: {
                                             ...node.metadata,
                                             status: hasSuccess ? NODE_STATUS_SUCCESS : hasPending ? NODE_STATUS_LOADING : NODE_STATUS_ERROR,
-                                            errorDetails: hasSuccess ? undefined : hasPending ? "正在确认服务端任务状态，请勿重复生成。" : hasDeliveryPending ? "图片已生成，等待领取原图。" : "全部图片生成失败",
+                                            errorDetails: hasSuccess ? undefined : hasPending ? "正在确认服务端任务状态，请勿重复生成。" : hasDeliveryPending ? "图片已生成，等待领取原图。" : node.metadata?.errorDetails || firstFailure || "全部图片生成失败",
                                         },
                                     }
                                   : node.id === rootId && !hasSuccess
@@ -3362,7 +3364,7 @@ function InfiniteCanvasPage() {
                                           metadata: {
                                               ...node.metadata,
                                               status: hasPending ? NODE_STATUS_LOADING : NODE_STATUS_ERROR,
-                                              errorDetails: hasPending ? "正在确认服务端任务状态，请勿重复生成。" : hasDeliveryPending ? "图片已生成，等待领取原图。" : "全部图片生成失败",
+                                              errorDetails: hasPending ? "正在确认服务端任务状态，请勿重复生成。" : hasDeliveryPending ? "图片已生成，等待领取原图。" : node.metadata?.errorDetails || firstFailure || "全部图片生成失败",
                                           },
                                       }
                                     : node,

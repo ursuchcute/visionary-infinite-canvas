@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import ts from 'typescript';
+import {build} from 'esbuild';
+const source=fs.readFileSync(new URL('../src/pages/canvas/project.tsx',import.meta.url),'utf8');
+const ast=ts.createSourceFile('project.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+let callback;
+function visit(n){if(ts.isArrowFunction(n)&&n.parameters.length===1&&n.parameters[0].name.getText(ast)==='node'&&n.body.getText(ast).includes('firstFailure')&&n.body.getText(ast).includes('isEmptyImageNode'))callback=n.getText(ast);ts.forEachChild(n,visit)}visit(ast);
+assert.ok(callback,'execute actual page summary projection');
+const js=ts.transpileModule('const project = '+callback,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+function project(node,flags={}){return new Function('nodeId','rootId','isConfigNode','isEmptyImageNode','hasSuccess','hasPending','hasDeliveryPending','firstFailure','NODE_STATUS_SUCCESS','NODE_STATUS_LOADING','NODE_STATUS_ERROR',js+';return project;')('target','root',flags.config??false,flags.empty??false,flags.success??false,flags.pending??false,flags.delivery??false,'参考图片已丢失','success','loading','error')(node)}
+for(const flags of [{config:true},{empty:true}])assert.equal(project({id:'target',metadata:{errorDetails:'具体失败'}},flags).metadata.errorDetails,'具体失败');
+assert.equal(project({id:'root',metadata:{}},{}).metadata.errorDetails,'参考图片已丢失');
+assert.equal(project({id:'target',metadata:{}},{empty:true,pending:true}).metadata.status,'loading');
+assert.equal(project({id:'target',metadata:{errorDetails:'old'}},{empty:true,success:true}).metadata.errorDetails,undefined);
+const result=await build({entryPoints:[new URL('../src/services/api/visionary-host/preflight-diagnostics.ts',import.meta.url).pathname],bundle:true,platform:'node',format:'esm',write:false});
+const api=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
+for(const [error,code] of [[new DOMException('full','QuotaExceededError'),'quota'],[new Error('参考图片不能超过 30MB。'),'reference_too_large'],[new Error('无法压缩参考图片。'),'reference_compression'],[new Error('URL secret token'),'unknown']])assert.equal(api.preflightErrorCode(error),code);
+let events=[];const d=api.createImagePreflightDiagnostic('op','v-test',async e=>events.push(e));d.stage('local_persist');d.fail(new DOMException('private','QuotaExceededError'));d.fail(new DOMException('cancel','AbortError'));assert.equal(events.length,1);assert.equal(events[0].stage,'local_persist');assert.equal(events[0].code,'quota');assert.equal(JSON.stringify(events).includes('private'),false);
+const failing=api.createImagePreflightDiagnostic('op','v-test',()=>{throw Error('telemetry')});assert.doesNotThrow(()=>failing.fail(Error('original')));
+console.log('Actual generation summary and diagnostic taxonomy regressions passed.');
