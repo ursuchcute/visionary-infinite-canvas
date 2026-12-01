@@ -5,6 +5,7 @@ import { readImageMeta } from "@/lib/image-utils";
 import { VISIONARY_HOSTED } from "@/constant/visionary-hosted";
 import { isCurrentVisionaryHostStorageKey, visionaryHostStorageKey } from "@/services/api/visionary-host/storage-namespace";
 import { withRequestBudget } from "@/services/api/visionary-host/request-budget";
+import { fetchHostedCanvasImage, isHostedCanvasImagePath } from "@/services/api/visionary-host/image-delivery";
 
 export type UploadedImage = {
     url: string;
@@ -35,11 +36,19 @@ function storedImageCreatedAt(value: StoredImageValue | null) {
 }
 
 export async function uploadImage(input: string | Blob, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<UploadedImage> {
+    if (VISIONARY_HOSTED && typeof input === "string" && isHostedCanvasImagePath(input)) {
+        const original = await fetchHostedCanvasImage(input, options.signal, options.timeoutMs);
+        const remaining = original.storageDeadline - performance.now();
+        if (remaining <= 0) throw new DOMException("请求等待超时，请稍后重试。", "TimeoutError");
+        const { width, height, mimeType } = original;
+        const meta = width && height && mimeType ? { width, height, mimeType } : undefined;
+        return withRequestBudget(options.signal, Math.min(options.timeoutMs ?? 45_000, remaining), (signal) => storeImage(original.blob, signal, meta));
+    }
     if (options.timeoutMs) return withRequestBudget(options.signal, options.timeoutMs, (signal) => storeImage(input, signal));
     return storeImage(input, options.signal);
 }
 
-async function storeImage(input: string | Blob, signal?: AbortSignal): Promise<UploadedImage> {
+async function storeImage(input: string | Blob, signal?: AbortSignal, imageMeta?: Awaited<ReturnType<typeof readImageMeta>>): Promise<UploadedImage> {
     const blob = typeof input === "string" ? await imageInputToBlob(input, signal) : input;
     signal?.throwIfAborted();
     const storageKey = visionaryHostStorageKey(`image:${nanoid()}`);
@@ -53,7 +62,7 @@ async function storeImage(input: string | Blob, signal?: AbortSignal): Promise<U
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     try {
-        const meta = await readImageMeta(url);
+        const meta = imageMeta ?? await readImageMeta(url);
         signal?.throwIfAborted();
         return { url, storageKey, width: meta.width, height: meta.height, bytes: blob.size, mimeType: blob.type || meta.mimeType };
     } catch (error) {

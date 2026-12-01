@@ -103,6 +103,7 @@ import {
     isVisionaryHostOperationPendingError,
     isVisionaryHostPreflightCancelledError,
     recoverStoredVisionaryHostImages,
+    decideVisionaryHostImageFallback,
     recoverStoredVisionaryHostTexts,
     VisionaryHostImageDeliveryPendingError,
 } from "@/services/api/visionary-host/client";
@@ -607,6 +608,13 @@ function InfiniteCanvasPage() {
         let timer: number | null = null;
         let consecutiveFailures = 0;
         let scanning = false;
+        let fallbackDialog: ReturnType<typeof modal.confirm> | undefined;
+        let reviewingOperationId: string | undefined;
+        const scheduleRecovery = (delay: number) => {
+            if (controller.signal.aborted) return;
+            if (timer !== null) window.clearTimeout(timer);
+            timer = window.setTimeout(() => { timer = null; void recover(); }, delay);
+        };
         const recover = async () => {
             if (scanning || controller.signal.aborted) return;
             scanning = true;
@@ -812,6 +820,34 @@ function InfiniteCanvasPage() {
                         setHostRecoveryScans((current) => (current.projectId === projectId && !current.image ? { ...current, image: true } : current));
                     },
                     imageDeliveryAckEnabled,
+                    (generationId, credits, operationId) => {
+                        if (fallbackDialog || controller.signal.aborted) return;
+                        reviewingOperationId = operationId;
+                        const decide = async (decision: "accept" | "reject") => {
+                            try {
+                                await decideVisionaryHostImageFallback(generationId, decision, controller.signal);
+                            } catch (error) {
+                                if (!controller.signal.aborted) message.error(error instanceof Error ? error.message : "处理降级图片失败，请稍后重试。");
+                                throw error;
+                            }
+                        };
+                        fallbackDialog = modal.confirm({
+                            title: "接受降级图片？",
+                            content: `原档位未出图。接受当前结果需 ${credits} 积分，放弃不扣分。`,
+                            okText: "接受图片",
+                            cancelText: "放弃图片",
+                            keyboard: false,
+                            maskClosable: false,
+                            onOk: () => decide("accept"),
+                            onCancel: () => decide("reject"),
+                            afterClose: () => {
+                                fallbackDialog = undefined;
+                                reviewingOperationId = undefined;
+                                scheduleRecovery(0);
+                            },
+                        });
+                    },
+                    reviewingOperationId,
                 );
                 consecutiveFailures = result.deliveryFailures ? Math.min(consecutiveFailures + 1, 4) : 0;
             } catch (error) {
@@ -822,24 +858,24 @@ function InfiniteCanvasPage() {
                 scanning = false;
             }
             if (!controller.signal.aborted) {
-                timer = window.setTimeout(recover, Math.min(30_000, 3_000 * 2 ** consecutiveFailures));
+                scheduleRecovery(Math.min(30_000, 3_000 * 2 ** consecutiveFailures));
             }
         };
         const onDeliveryRetry = (event: Event) => {
             const detail = (event as CustomEvent<{ projectId: string; operationId: string }>).detail;
             if (detail?.projectId !== projectId || controller.signal.aborted) return;
             resetImageDeliveryRetry(detail.operationId);
-            if (timer !== null) window.clearTimeout(timer);
-            void recover();
+            scheduleRecovery(0);
         };
         window.addEventListener(HOST_IMAGE_DELIVERY_RETRY_EVENT, onDeliveryRetry);
         void recover();
         return () => {
             controller.abort();
+            fallbackDialog?.destroy();
             window.removeEventListener(HOST_IMAGE_DELIVERY_RETRY_EVENT, onDeliveryRetry);
             if (timer !== null) window.clearTimeout(timer);
         };
-    }, [hostProjectLeaseOwned, imageDeliveryAckEnabled, message, persistHostedRecoveryNodes, projectId, projectLoaded]);
+    }, [hostProjectLeaseOwned, imageDeliveryAckEnabled, message, modal, persistHostedRecoveryNodes, projectId, projectLoaded]);
 
     useEffect(() => {
         if (!VISIONARY_HOSTED || !hostProjectLeaseOwned || !projectLoaded || !projectId) return;

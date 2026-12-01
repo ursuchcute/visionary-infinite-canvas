@@ -455,3 +455,90 @@ const cancel = new AbortController();cancel.abort();
 await assert.rejects(api.requestVisionaryHostImage({...missingContext,clientOperationId:'image-cancel'}, '', {model:'gpt-image-2'}, [], {signal:cancel.signal}));
 await tick();assert.equal(preflightEvents.length,beforeCancel);
 console.log('Actual local persistence, compression and cancellation preflight regressions passed.');
+
+const { fetchHostedCanvasImage } = await bundle("export * from './src/services/api/visionary-host/image-delivery';");
+const mediaPath = "/api/canvas/v1/images/test-generation/media";
+const directUrl = "https://infinite-oss.online/example.png";
+const relayUrl = "https://crazybee.top/image-relay/test";
+const backupUrl = "https://crazybee5.top/image-relay/test";
+const canvasPlan = () => Response.json({
+    sourceUrl: directUrl, downloadBudgetSeconds: 260, directAttemptTimeoutMs: 60_000, directStallTimeoutMs: 16_000,
+}, { headers: { "Content-Type": "application/vnd.visionary.canvas-image-delivery+json" } });
+const relayPlan = () => Response.json({
+    url: relayUrl, attemptSeconds: 80, originReserveSeconds: 30, backup: { url: backupUrl, validForMs: 60_000 },
+}, { headers: { "Content-Type": "application/vnd.visionary.image-relay+json" } });
+const raster = () => new Response("test-image", { headers: { "Content-Type": "image/png", "Content-Length": "10" } });
+globalThis.createImageBitmap = async () => ({ width: 16, height: 16, close() {} });
+
+requests.length = 0;
+handleFetch = async (url, init) => {
+    if (url === mediaPath) {
+        assert.equal(init.headers["X-Visionary-Canvas-Image-Delivery"], "1");
+        return canvasPlan();
+    }
+    assert.equal(init.credentials, "omit");
+    return raster();
+};
+assert.equal(await (await fetchHostedCanvasImage(mediaPath)).blob.text(), "test-image");
+assert.deepEqual(requests.map(({ url }) => url), [mediaPath, directUrl]);
+
+requests.length = 0;
+handleFetch = async (url, init) => {
+    if (url === directUrl) throw new TypeError("Cross-origin response blocked");
+    if (url === relayUrl) return new Response(null, { status: 429 });
+    if (url === backupUrl) return raster();
+    if (init.headers?.["X-Visionary-Image-Relay"]) return relayPlan();
+    return canvasPlan();
+};
+assert.equal(await (await fetchHostedCanvasImage(mediaPath)).blob.text(), "test-image");
+assert.deepEqual(requests.map(({ url }) => url), [mediaPath, directUrl, mediaPath, relayUrl, backupUrl]);
+
+requests.length = 0;
+handleFetch = async (url, init) => {
+    if (url === directUrl || url === relayUrl) return new Response("partial", { headers: { "Content-Type": "image/png", "Content-Length": "100" } });
+    if (init.headers?.["X-Visionary-Image-Relay"]) return relayPlan();
+    if (init.headers?.["X-Visionary-Canvas-Image-Delivery"]) return canvasPlan();
+    return raster();
+};
+assert.equal(await (await fetchHostedCanvasImage(mediaPath)).blob.text(), "test-image");
+assert.deepEqual(requests.map(({ url }) => url), [mediaPath, directUrl, mediaPath, relayUrl, mediaPath]);
+
+requests.length = 0;
+handleFetch = async (_url, init) => init.headers?.["X-Visionary-Canvas-Image-Delivery"]
+    ? new Response("null", { headers: { "Content-Type": "application/vnd.visionary.canvas-image-delivery+json" } })
+    : new Response("legacy-svg", { headers: { "Content-Type": "image/svg+xml" } });
+assert.equal((await fetchHostedCanvasImage(mediaPath)).blob.type, "image/svg+xml");
+assert.deepEqual(requests.map(({ url }) => url), [mediaPath, mediaPath]);
+
+requests.length = 0;
+handleFetch = async (url, init) => {
+    if (url === directUrl) throw new TypeError("Cross-origin response blocked");
+    if (init.headers?.["X-Visionary-Image-Relay"]) return new Response("{", { headers: { "Content-Type": "application/vnd.visionary.image-relay+json" } });
+    return init.headers?.["X-Visionary-Canvas-Image-Delivery"] ? canvasPlan() : raster();
+};
+assert.equal(await (await fetchHostedCanvasImage(mediaPath)).blob.text(), "test-image");
+assert.deepEqual(requests.map(({ url }) => url), [mediaPath, directUrl, mediaPath, mediaPath]);
+console.log("Canvas original image delivery covers direct, relay capacity fallback, truncated downloads and malformed descriptors.");
+
+await api.saveHostOperation(record("review-image", "pending", "review-project"));
+const reviewRequests = [];
+handleFetch = async (url, init) => {
+    assert.equal(new Headers(init.headers).get("X-Visionary-Canvas-Image-Delivery"), "1");
+    if (url.endsWith("/images/recover-batch")) {
+        return Response.json({ results: [{ operationId: "review-image", status: "fallback_review", id: "generation-review-image", fallbackReviewCredits: 5 }] });
+    }
+    assert.ok(url.endsWith("/images/generation-review-image/fallback-review"));
+    reviewRequests.push(JSON.parse(init.body));
+    return Response.json({ success: true });
+};
+const reviews = [];
+await api.recoverStoredVisionaryHostImages("review-project", () => assert.fail("A pending review cannot deliver an image"), undefined, undefined, false,
+    (...args) => reviews.push(args));
+assert.deepEqual(reviews, [["generation-review-image", 5, "review-image"]]);
+assert.equal((await api.listHostOperations("review-project"))[0].status, "pending");
+const beforeReviewScan = requests.length;
+await api.recoverStoredVisionaryHostImages("review-project", () => assert.fail("Review still pending"), undefined, undefined, false,
+    () => assert.fail("Review dialog already exists"), "review-image");
+assert.equal(requests.length, beforeReviewScan);
+await api.decideVisionaryHostImageFallback("generation-review-image", "accept");
+assert.deepEqual(reviewRequests, [{ decision: "accept" }]);

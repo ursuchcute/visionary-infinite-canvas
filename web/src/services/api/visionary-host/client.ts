@@ -1,3 +1,4 @@
+import { CANVAS_IMAGE_DELIVERY_HEADER } from "./image-delivery";
 import { createImagePreflightDiagnostic, type ImagePreflightStage } from "./preflight-diagnostics";
 import localforage from "localforage";
 
@@ -240,7 +241,7 @@ export async function requestVisionaryHostImage(context: VisionaryHostRequestCon
     let admitted = false;
     try {
         const { response, payload } = await withRequestBudget(options?.signal, 90_000, async (signal) => {
-            const response = await hostResponse("/images", { method: "POST", body, signal });
+            const response = await hostResponse("/images", { method: "POST", body, signal, headers: { [CANVAS_IMAGE_DELIVERY_HEADER]: "1" } });
             const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
             return { response, payload };
         });
@@ -275,9 +276,13 @@ export async function requestVisionaryHostImage(context: VisionaryHostRequestCon
             billing: normalized.billing,
         });
         if (pendingApplied) publishBilling(normalized.billing);
+        if (responseStatus === "fallback_review") {
+            throw new VisionaryHostOperationPendingError(context.clientOperationId, context.nodeId, "降级图片等待确认。");
+        }
         return await pollVisionaryHostImage(context, responseRetrySeconds(payload), options?.signal);
     } catch (error) {
         if (error instanceof VisionaryHostTerminalOperationError) throw error;
+        if (error instanceof VisionaryHostOperationPendingError) throw error;
         if (error instanceof VisionaryHostPreDispatchError) {
             diagnostic.stage("admission");
             diagnostic.fail(error);
@@ -311,6 +316,8 @@ export async function recoverStoredVisionaryHostImages(
     signal?: AbortSignal,
     onActive?: (records: VisionaryHostOperationRecord[], completed: VisionaryHostOperationRecord[]) => Promise<void> | void,
     imageDeliveryAckEnabled = false,
+    onFallbackReview?: (generationId: string, credits: number, operationId: string) => void,
+    reviewingOperationId?: string,
 ) {
     const records = await listHostOperations(projectId);
     throwIfAborted(signal);
@@ -327,19 +334,27 @@ export async function recoverStoredVisionaryHostImages(
     const scheduleDelivery = (terminal: VisionaryHostOperationRecord[]) => scheduleImageDeliveries(terminal, signal,
         (record) => finalizeRecoveredVisionaryHostImage(record, onTerminal, imageDeliveryAckEnabled, signal));
     scheduleDelivery(records);
-    if (active.length) {
+    const polled = active.filter(record => record.clientOperationId !== reviewingOperationId);
+    if (polled.length) {
         // Process every active operation, not only the first server-sized
         // batch. Without chunking, a long-running first six operations could
         // starve later generations forever because the server truncates its
         // input to the recovery limit.
-        for (let offset = 0; offset < active.length; offset += HOST_IMAGE_RECOVERY_BATCH_LIMIT) {
-            const batch = active.slice(offset, offset + HOST_IMAGE_RECOVERY_BATCH_LIMIT);
+        for (let offset = 0; offset < polled.length; offset += HOST_IMAGE_RECOVERY_BATCH_LIMIT) {
+            const batch = polled.slice(offset, offset + HOST_IMAGE_RECOVERY_BATCH_LIMIT);
             const recordById = new Map(batch.map((record) => [record.clientOperationId, record] as const));
             const recovery = await recoverVisionaryHostImageBatch(
                 batch.map((record) => record.clientOperationId),
                 signal,
             );
             for (const result of recovery.results) {
+                if (result.status === "fallback_review") {
+                    const credits = result.fallbackReviewCredits;
+                    if (result.id && typeof credits === "number" && Number.isSafeInteger(credits) && credits >= 0) {
+                        onFallbackReview?.(result.id, credits, result.operationId);
+                    }
+                    continue;
+                }
                 const patch = recoveryPatch(result, recordById.get(result.operationId));
                 if ((result.status === "completed" || result.status === "success") && result.id) {
                     patch.imageUrl = visionaryHostMediaUrl(result.id);
@@ -633,6 +648,7 @@ async function pollVisionaryHostImage(context: VisionaryHostRequestContext, init
         await abortableDelay(retrySeconds * 1000, signal);
         const recovery = await recoverVisionaryHostImageBatch([operationId], signal);
         const result = recovery.results.find((item) => item.operationId === operationId);
+        if (result?.status === "fallback_review") throw new VisionaryHostOperationPendingError(operationId, context.nodeId, "降级图片等待确认。");
         if (!result || result.status === "pending") {
             retrySeconds = Math.max(1, result?.retryAfterSeconds || recovery.retryAfterSeconds || 2);
             continue;
@@ -666,7 +682,17 @@ async function pollVisionaryHostImage(context: VisionaryHostRequestContext, init
 async function recoverVisionaryHostImageBatch(operationIds: string[], signal?: AbortSignal) {
     return hostJson<VisionaryHostImageRecoveryResponse>("/images/recover-batch", {
         method: "POST",
+        headers: { [CANVAS_IMAGE_DELIVERY_HEADER]: "1" },
         body: JSON.stringify({ operationIds }),
+        signal,
+    });
+}
+
+export async function decideVisionaryHostImageFallback(generationId: string, decision: "accept" | "reject", signal?: AbortSignal) {
+    await hostJson(`/images/${encodeURIComponent(generationId)}/fallback-review`, {
+        method: "POST",
+        headers: { [CANVAS_IMAGE_DELIVERY_HEADER]: "1" },
+        body: JSON.stringify({ decision }),
         signal,
     });
 }

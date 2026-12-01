@@ -123,11 +123,12 @@ export type VisionaryHostImageResponse = {
 
 export type VisionaryHostImageRecoveryResult = {
     operationId: string;
-    status: "not_found" | "pending" | "failed" | "completed" | "success";
+    status: "not_found" | "pending" | "failed" | "completed" | "success" | "fallback_review";
     id?: string;
     imageUrl?: string;
     previewImageUrl?: string;
     chargedCredits?: number;
+    fallbackReviewCredits?: number;
     error?: string;
     retryAfterSeconds?: number;
 };

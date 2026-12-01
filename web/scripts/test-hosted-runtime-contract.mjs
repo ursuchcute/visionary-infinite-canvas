@@ -110,7 +110,7 @@ assert.ok(imageDeliveryFinalizer.indexOf('hostJson<VisionaryHostImageDeliveryAck
 assert.match(hostedConstants, /import\.meta\.env\.DEV \? "dev" : ""/);
 assert.match(hostedDistAudit, /Hosted build is missing a non-empty release version/);
 assert.match(hostClient, /HOST_IMAGE_RECOVERY_BATCH_LIMIT = 6/);
-assert.match(hostClient, /for \(let offset = 0; offset < active\.length; offset \+= HOST_IMAGE_RECOVERY_BATCH_LIMIT\)/);
+assert.match(hostClient, /for \(let offset = 0; offset < polled\.length; offset \+= HOST_IMAGE_RECOVERY_BATCH_LIMIT\)/);
 assert.match(hostClient, /if \(ratio\.toLowerCase\(\) === "auto"\) return "auto"/);
 assert.match(operationState, /HOST_OPERATION_PENDING_NOT_FOUND_GRACE_MS = 2 \* 60_000/);
 assert.match(operationState, /HOST_OPERATION_SUBMITTING_NOT_FOUND_GRACE_MS = 24 \* 60 \* 60_000/);
@@ -260,7 +260,11 @@ assert.match(imageCompression, /image\/webp/);
 assert.match(imageCompression, /image\/jpeg/);
 
 assert.match(nginxHeaders, /connect-src 'self' blob: https:\/\/555acb10d58a7ff33a36dc527b319fb0\.r2\.cloudflarestorage\.com/);
-assert.match(viteConfig, /"connect-src 'self' blob: ws: https:\/\/555acb10d58a7ff33a36dc527b319fb0\.r2\.cloudflarestorage\.com"/);
+assert.match(viteConfig, /"connect-src 'self' blob: ws: https:\/\/555acb10d58a7ff33a36dc527b319fb0\.r2\.cloudflarestorage\.com[ "]/);
+for (const host of ["infinite-oss.online", "crazybee5.top", "crazybee.top", "a2api.top", "crazybee3.top", "crazybeee.top", "media.visionary.beer"]) {
+    assert.ok(nginxHeaders.split("connect-src ")[1].split(";")[0].split(" ").includes(`https://${host}`));
+    assert.ok(viteConfig.split("connect-src ")[1].split('"')[0].split(" ").includes(`https://${host}`));
+}
 assert.match(viteConfig, /"script-src 'self' 'unsafe-inline'"/);
 assert.match(viteConfig, /"\/api\/canvas\/v1": \{\s*target: visionaryHostApiOrigin,\s*changeOrigin: false,/);
 
