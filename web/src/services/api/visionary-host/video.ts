@@ -100,6 +100,7 @@ async function uploadReference(reference: ReferenceImage, signal?: AbortSignal) 
 
 export async function submitHostedVideo(context: VisionaryHostRequestContext, config: AiConfig, models: VisionaryHostVideoModel[], prompt: string, references: ReferenceImage[], options: HostOperationRequestOptions) {
     const params = resolveHostedVideoParameters(config, models, references.length);
+    if (params?.model.maintenanceEnabled) throw new Error("该视频模型维护中，请稍后重试。");
     if (!params || !params.model.acceptingSubmissions || params.credits == null) throw new Error("当前视频模型或积分配置暂不可用。");
     if (!prompt.trim() || prompt.length > 10_000) throw new Error("视频提示词需要 1–10000 个字。");
     if (references.length > params.model.config.imageMax) throw new Error(`当前模型最多支持 ${params.model.config.imageMax} 张参考图。`);
@@ -139,7 +140,7 @@ export async function submitHostedVideo(context: VisionaryHostRequestContext, co
     } catch (error) {
         const rejected =
             error instanceof VisionaryHostApiError &&
-            ((error.status >= 400 && error.status < 500 && error.status !== 409) || ["video_price_changed", "video_price_missing", "video_model_disabled", "video_submissions_disabled", "provider_unavailable"].includes(error.code || ""));
+            ((error.status >= 400 && error.status < 500 && error.status !== 409) || ["video_price_changed", "video_price_missing", "video_model_disabled", "video_model_maintenance", "video_submissions_disabled", "provider_unavailable"].includes(error.code || ""));
         if (rejected)
             void useVisionaryHostStore
                 .getState()
@@ -186,9 +187,8 @@ export async function recoverHostedVideo(record: HostedVideoOperation, signal: A
             try {
                 ({ task } = await hostJson<{ task: HostedVideoTask }>(`/videos/models/${encodeURIComponent(String(record.body.model))}/tasks`, { method: "POST", signal, body: JSON.stringify(record.body) }));
             } catch (error) {
-                // Price rejection is checked inside the same atomic request
-                // reservation. Recheck ownership before releasing its guard.
-                if (!(error instanceof VisionaryHostApiError) || !["video_price_changed", "video_price_missing"].includes(error.code || "")) throw error;
+                // Recheck ownership before releasing the guard after a definite refusal.
+                if (!(error instanceof VisionaryHostApiError) || !["video_price_changed", "video_price_missing", "video_model_maintenance"].includes(error.code || "")) throw error;
                 ({ task } = await hostJson<{ task: HostedVideoTask | null }>(`/videos/requests/${encodeURIComponent(record.clientOperationId)}`, { signal }));
                 if (!task) {
                     signal.throwIfAborted();

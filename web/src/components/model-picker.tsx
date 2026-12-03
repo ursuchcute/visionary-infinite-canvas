@@ -5,6 +5,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/u
 import { cn } from "@/lib/utils";
 import { modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 import { publicAssetUrl } from "@/constant/env";
+import { VISIONARY_HOSTED } from "@/constant/visionary-hosted";
+import { useVisionaryHostStore } from "@/stores/use-visionary-host-store";
 
 type ModelPickerProps = {
     config: AiConfig;
@@ -26,6 +28,9 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
         [capability, config, value],
     );
     const current = value || "";
+    const videoModels = useVisionaryHostStore((state) => VISIONARY_HOSTED && capability === "video" ? state.bootstrap?.video?.models : undefined);
+    const inMaintenance = (model: string) => videoModels?.some((item) => item.id === modelOptionName(model) && item.maintenanceEnabled) ?? false;
+    const label = (model: string) => `${modelOptionLabel(config, model)}${inMaintenance(model) ? "（维护中）" : ""}`;
 
     useEffect(() => {
         const closeOtherPicker = (event: Event) => {
@@ -42,23 +47,25 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
             onOpenChange={(nextOpen) => {
                 if (nextOpen && !options.length && config.channelMode === "local") onMissingConfig?.();
                 if (nextOpen) window.dispatchEvent(new CustomEvent("model-picker-open", { detail: pickerId }));
+                if (nextOpen && videoModels) void useVisionaryHostStore.getState().refreshVideoConfiguration(false).catch(() => undefined);
                 setOpen(nextOpen);
             }}
-            onValueChange={onChange}
+            onValueChange={(model) => { if (!inMaintenance(model)) onChange(model); }}
         >
             <SelectTrigger
                 className={cn(
                     "canvas-composer-model-picker h-8 w-fit max-w-full gap-2 rounded-full border border-input bg-transparent px-3 text-sm font-normal shadow-sm transition-colors",
                     fullWidth ? "w-full min-w-0 justify-start" : "min-w-[9rem] justify-start",
                     "data-[state=open]:border-ring data-[state=open]:ring-2 data-[state=open]:ring-ring/20",
+                    inMaintenance(current) && "text-muted-foreground",
                     className,
                 )}
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
-                title={current ? modelOptionLabel(config, current) : placeholder}
+                title={current ? label(current) : placeholder}
             >
                 {showIcon ? <ModelIcon model={current} /> : null}
-                <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left">{current ? modelOptionLabel(config, current) : placeholder}</span>
+                <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left">{current ? label(current) : placeholder}</span>
             </SelectTrigger>
             <SelectContent
                 data-canvas-no-zoom
@@ -72,8 +79,8 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
             >
                 {options.length ? (
                     options.map((model) => (
-                        <SelectItem key={model} value={model} textValue={modelOptionLabel(config, model)}>
-                            <ModelLabel config={config} model={model} showIcon={showIcon} />
+                        <SelectItem key={model} value={model} textValue={label(model)} disabled={inMaintenance(model)}>
+                            <ModelLabel label={label(model)} model={model} showIcon={showIcon} />
                         </SelectItem>
                     ))
                 ) : (
@@ -92,11 +99,11 @@ function emptyModelLabel(config: AiConfig, capability?: ModelCapability) {
     return config.models.length ? `暂无匹配的${label}模型` : "请先到配置里添加渠道和模型";
 }
 
-function ModelLabel({ config, model, showIcon }: { config: AiConfig; model: string; showIcon: boolean }) {
+function ModelLabel({ label, model, showIcon }: { label: string; model: string; showIcon: boolean }) {
     return (
         <span className="flex min-w-0 items-center gap-2">
             {showIcon ? <ModelIcon model={model} /> : null}
-            <span className="truncate">{modelOptionLabel(config, model)}</span>
+            <span className="truncate">{label}</span>
         </span>
     );
 }

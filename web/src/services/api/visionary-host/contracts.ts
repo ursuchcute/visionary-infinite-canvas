@@ -52,6 +52,7 @@ export type VisionaryHostBootstrap = {
 export type VisionaryHostVideoModel = {
     id: string;
     label: string;
+    maintenanceEnabled?: boolean;
     acceptingSubmissions: boolean;
     config: { resolutions: string[]; aspectRatios: string[]; durationMin: number; durationMax: number; max1080Duration: number; imageMax: number };
     creditRules: { resolution: string; credits: number | null; unit: string }[];

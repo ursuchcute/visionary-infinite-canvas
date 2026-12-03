@@ -2,7 +2,7 @@ import { create } from "zustand";
 
 import { defaultConfig, encodeChannelModel, useConfigStore, type ChannelModel, type ModelChannel } from "@/stores/use-config-store";
 import type { VisionaryHostBilling, VisionaryHostBootstrap } from "@/services/api/visionary-host/contracts";
-import { refreshVisionaryHostCredits } from "@/services/api/visionary-host/client";
+import { fetchVisionaryHostBootstrap, refreshVisionaryHostCredits } from "@/services/api/visionary-host/client";
 import { startVisionaryHostSession } from "@/services/api/visionary-host/session";
 import { setVisionaryHostStorageNamespace } from "@/services/api/visionary-host/storage-namespace";
 
@@ -12,11 +12,12 @@ type VisionaryHostState = {
     error: string;
     initialize: () => Promise<void>;
     updateCredits: (credits: number) => void;
-    refreshVideoConfiguration: () => Promise<void>;
+    refreshVideoConfiguration: (refreshCredits?: boolean) => Promise<void>;
     applyBilling: (billing: VisionaryHostBilling) => void;
 };
 
 let initialization: Promise<void> | null = null;
+let videoConfigurationRefresh: Promise<void> | null = null;
 let hostedUserStorageHydrated = false;
 
 export const useVisionaryHostStore = create<VisionaryHostState>((set, get) => ({
@@ -58,10 +59,17 @@ export const useVisionaryHostStore = create<VisionaryHostState>((set, get) => ({
             });
         return initialization;
     },
-    refreshVideoConfiguration: async () => {
-        const bootstrap = await refreshVisionaryHostCredits("settled");
-        applyVideoCatalog(bootstrap);
-        set(state => ({ bootstrap: state.bootstrap ? { ...state.bootstrap, video: bootstrap.video, features: { ...state.bootstrap.features, video: bootstrap.features.video } } : null }));
+    refreshVideoConfiguration: (refreshCredits = true) => {
+        if (videoConfigurationRefresh) return videoConfigurationRefresh;
+        const request = refreshCredits ? refreshVisionaryHostCredits("settled") : fetchVisionaryHostBootstrap();
+        videoConfigurationRefresh = request.then(bootstrap => {
+            applyVideoCatalog(bootstrap);
+            set(state => {
+                if (!state.bootstrap || (state.bootstrap.features.video === bootstrap.features.video && JSON.stringify(state.bootstrap.video) === JSON.stringify(bootstrap.video))) return state;
+                return { bootstrap: { ...state.bootstrap, video: bootstrap.video, features: { ...state.bootstrap.features, video: bootstrap.features.video } } };
+            });
+        }).finally(() => { videoConfigurationRefresh = null; });
+        return videoConfigurationRefresh;
     },
     updateCredits: (credits) =>
         set((state) => ({

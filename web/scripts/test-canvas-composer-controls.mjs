@@ -27,6 +27,7 @@ const generationLimits = readSource("src/lib/canvas/canvas-generation-limits.ts"
 const emptyHint = readSource("src/components/canvas/canvas-empty-hint.tsx");
 const imageReferenceAttachments = readSource("src/components/canvas/canvas-image-reference-attachments.tsx");
 const taskDefaultsStore = readSource("src/stores/use-canvas-task-defaults-store.ts");
+const modelPicker = readSource("src/components/model-picker.tsx");
 
 assert.match(parameters, /aria-label="设置图片生成数量"/);
 assert.doesNotMatch(parameters, /Hosted 首发每次生成 1 张/);
@@ -61,6 +62,10 @@ assert.match(contextMenu, /window\.innerWidth - element\.offsetWidth/);
 assert.match(contextMenu, /window\.innerHeight - element\.offsetHeight/);
 
 assert.match(hostedConfig, /model\?\.label \|\| decoded\.model/);
+assert.match(modelPicker, /maintenanceEnabled/);
+assert.match(modelPicker, /（维护中）/);
+assert.match(modelPicker, /<SelectItem[^>]+disabled=\{inMaintenance\(model\)\}/);
+assert.match(modelPicker, /inMaintenance\(current\) && "text-muted-foreground"/);
 assert.match(hostedConfig, /ratios\?: string\[\]/);
 assert.match(hostedConfig, /imageSizes\?: string\[\]/);
 assert.match(hostedConfig, /export function modelOptionRatios/);

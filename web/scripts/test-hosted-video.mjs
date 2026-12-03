@@ -116,6 +116,8 @@ check(() => assert.equal(api.resolveHostedVideoParameters(config, [{ ...models[0
 check(() => assert.equal(api.resolveHostedVideoParameters(config, [{ ...models[0], creditRules: [] }]).credits, null));
 check(() => assert.equal(api.resolveHostedVideoParameters(config, [{ ...models[0], config: { ...models[0].config, resolutions: [] } }]), null));
 check(() => assert.equal(api.resolveHostedVideoParameters({ ...config, model: "unsupported" }, models), null));
+await assert.rejects(api.submitHostedVideo(context("maintenance_preflight"), config, [{ ...models[0], maintenanceEnabled: true, acceptingSubmissions: false }, models[1]], "prompt", [], {}), /维护中/);
+check(() => assert.equal(requests.length, 0));
 const c = context("normal_12345"),
     order = [];
 handler = async (_url, init) => {
@@ -196,6 +198,7 @@ for (const [status, code] of [
     [409, "video_price_missing"],
     [429, "video_concurrency_limit"],
     [503, "video_submissions_disabled"],
+    [503, "video_model_maintenance"],
 ]) {
     clear();
     let cleaned = false;
@@ -505,6 +508,15 @@ const rejectedPrice = await api.recoverHostedVideo(priceRecord, new AbortControl
 check(() => assert.equal(rejectedPrice.phase, "failed"));
 check(() => assert.equal(api.hostedVideoNodeMetadata(rejectedPrice).status, "error"));
 check(() => assert.equal(stores.get("visionary_host_video_operations").get("account:" + priceLost.clientOperationId).phase, "failed"));
+clear();
+const maintenanceLost = context("maintenance_lost");
+handler = async () => { throw Error("lost response"); };
+await pending(api.submitHostedVideo(maintenanceLost, config, models, "prompt", [], {}));
+const maintenanceRecord = (await rows())[0];
+handler = async (url) => url.includes("/requests/") ? Response.json({ task: null }) : Response.json({ error: "该视频模型维护中，请稍后重试。", code: "video_model_maintenance" }, { status: 503 });
+const rejectedMaintenance = await api.recoverHostedVideo(maintenanceRecord, new AbortController().signal);
+check(() => assert.equal(rejectedMaintenance.phase, "failed"));
+check(() => assert.match(rejectedMaintenance.error, /维护中/));
 // Expired browser-only admission cannot silently start a paid job on reopen.
 clear();
 const stale = context("stale_123456");
@@ -544,7 +556,7 @@ check(() => assert.deepEqual(balances, [70]));
 // video catalogs. Existing image/text drafts must survive every transition.
 const catalogStubs = {
     "@/services/api/visionary-host/session": "export const startVisionaryHostSession = async callbacks => { globalThis.__videoTests.session = callbacks; await callbacks.onBootstrap(globalThis.__videoTests.bootstrap); return () => {}; };",
-    "@/services/api/visionary-host/client": "export const refreshVisionaryHostCredits = async () => globalThis.__videoTests.bootstrap;",
+    "@/services/api/visionary-host/client": "export const fetchVisionaryHostBootstrap = async () => globalThis.__videoTests.bootstrap; export const refreshVisionaryHostCredits = fetchVisionaryHostBootstrap;",
     "@/services/api/visionary-host/storage-namespace": "export const setVisionaryHostStorageNamespace = () => {};",
     "@/stores/canvas/use-canvas-store": "export const useCanvasStore = {persist:{rehydrate:async()=>{}}};",
     "@/stores/use-asset-store": "export const useAssetStore = {persist:{rehydrate:async()=>{}}};",
@@ -585,8 +597,14 @@ await catalog.useVisionaryHostStore.getState().refreshVideoConfiguration();
 let configured = catalog.useConfigStore.getState().config;
 check(() => assert.equal(configured.channels[0].models.filter((m) => m.capability === "video").length, 2));
 for (const key of ["imageModel", "textModel", "model", "size", "imageResolution", "quality", "count", "systemPrompt"]) check(() => assert.equal(configured[key], draft[key]));
+const maintained = { ...models[0], maintenanceEnabled: true, acceptingSubmissions: false };
+globalThis.__videoTests.bootstrap = { ...globalThis.__videoTests.bootstrap, video: { models: [maintained, models[1]], defaultModel: "minimax-h3" } };
+await catalog.useVisionaryHostStore.getState().refreshVideoConfiguration(false);
+check(() => assert.equal(catalog.useVisionaryHostStore.getState().bootstrap.video.models[0].maintenanceEnabled, true));
+check(() => assert.equal(catalog.useConfigStore.getState().config.videoModel, configured.videoModel));
 globalThis.__videoTests.bootstrap = { ...globalThis.__videoTests.bootstrap, video: { models: [models[0]], defaultModel: "minimax-h3" } };
 await globalThis.__videoTests.session.onBootstrap(globalThis.__videoTests.bootstrap);
+check(() => assert.equal(catalog.useVisionaryHostStore.getState().bootstrap.video.models[0].maintenanceEnabled, undefined));
 configured = catalog.useConfigStore.getState().config;
 check(() => assert.equal(configured.channels[0].models.filter((m) => m.capability === "video").length, 1));
 check(() => assert.equal(configured.imageResolution, "2k"));
