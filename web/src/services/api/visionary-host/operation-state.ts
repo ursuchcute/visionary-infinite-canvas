@@ -25,6 +25,14 @@ export type HostedForegroundRequest = {
 
 export const HOST_OPERATION_PENDING_NOT_FOUND_GRACE_MS = 2 * 60_000;
 export const HOST_OPERATION_SUBMITTING_NOT_FOUND_GRACE_MS = 24 * 60 * 60_000;
+export const HOST_IMAGE_ADMISSION_CONFIRMING = "正在确认生图提交，请勿重复生成。";
+
+export function canCloseMissingImageAdmission(record: VisionaryHostOperationRecord, now: number) {
+    return record.status === "submitting"
+        && !record.generationId
+        && (record.notFoundCount || 0) > 0
+        && now - record.createdAt >= HOST_OPERATION_PENDING_NOT_FOUND_GRACE_MS;
+}
 
 export function isHostAdmissionBlocking(
     record: Pick<VisionaryHostOperationRecord, "nodeId" | "admissionNodeId" | "admissionGroupId" | "status">,

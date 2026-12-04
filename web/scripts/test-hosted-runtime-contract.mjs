@@ -432,6 +432,21 @@ const baseRecord = {
     updatedAt: 1_000,
     notFoundCount: 2,
 };
+assert.equal(stateModule.canCloseMissingImageAdmission(baseRecord, baseRecord.createdAt + 119_999), false);
+assert.equal(stateModule.canCloseMissingImageAdmission(baseRecord, baseRecord.createdAt + 120_000), true);
+for (const record of [
+    { ...baseRecord, notFoundCount: undefined },
+    { ...baseRecord, status: "preflight" },
+    { ...baseRecord, status: "pending" },
+    { ...baseRecord, generationId: "already-accepted" },
+]) {
+    assert.equal(stateModule.canCloseMissingImageAdmission(record, baseRecord.createdAt + 120_000), false);
+}
+assert.deepEqual(stateModule.recoveryPatch({
+    operationId: baseRecord.clientOperationId, status: "failed", error: "图片未提交，未扣除积分。",
+}, baseRecord, baseRecord.createdAt + 120_000), {
+    status: "failed", error: "图片未提交，未扣除积分。", notFoundCount: undefined,
+});
 assert.equal(
     stateModule.isHostAdmissionBlocking(
         { ...baseRecord, admissionNodeId: "origin", admissionGroupId: "batch-a" },

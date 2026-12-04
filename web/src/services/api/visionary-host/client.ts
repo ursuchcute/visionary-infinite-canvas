@@ -27,6 +27,7 @@ import {
     type VisionaryHostOperationRecord,
     type VisionaryHostTextOperationRecord,
 } from "./operations";
+import { canCloseMissingImageAdmission } from "./operation-state";
 import { visionaryHostStorageKey } from "./storage-namespace";
 import { withRequestBudget } from "./request-budget";
 import { scheduleImageDeliveries } from "./image-delivery-queue";
@@ -343,9 +344,12 @@ export async function recoverStoredVisionaryHostImages(
         for (let offset = 0; offset < polled.length; offset += HOST_IMAGE_RECOVERY_BATCH_LIMIT) {
             const batch = polled.slice(offset, offset + HOST_IMAGE_RECOVERY_BATCH_LIMIT);
             const recordById = new Map(batch.map((record) => [record.clientOperationId, record] as const));
+            const closeMissingOperations = batch.filter((record) => canCloseMissingImageAdmission(record, recoveryNow))
+                .map(({ clientOperationId, projectId, nodeId }) => ({ clientOperationId, projectId, nodeId }));
             const recovery = await recoverVisionaryHostImageBatch(
                 batch.map((record) => record.clientOperationId),
                 signal,
+                closeMissingOperations,
             );
             for (const result of recovery.results) {
                 if (result.status === "fallback_review") {
@@ -679,11 +683,11 @@ async function pollVisionaryHostImage(context: VisionaryHostRequestContext, init
     }
 }
 
-async function recoverVisionaryHostImageBatch(operationIds: string[], signal?: AbortSignal) {
+async function recoverVisionaryHostImageBatch(operationIds: string[], signal?: AbortSignal, closeMissingOperations?: VisionaryHostRequestContext[]) {
     return hostJson<VisionaryHostImageRecoveryResponse>("/images/recover-batch", {
         method: "POST",
         headers: { [CANVAS_IMAGE_DELIVERY_HEADER]: "1" },
-        body: JSON.stringify({ operationIds }),
+        body: JSON.stringify(closeMissingOperations?.length ? { operationIds, closeMissingOperations } : { operationIds }),
         signal,
     });
 }

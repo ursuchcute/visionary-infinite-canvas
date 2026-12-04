@@ -107,7 +107,7 @@ import {
     recoverStoredVisionaryHostTexts,
     VisionaryHostImageDeliveryPendingError,
 } from "@/services/api/visionary-host/client";
-import { buildHostedConfirmingNodeIds, buildProtectedHostedNodeIds, clearHostedPreflightGuard, hasHostedOperationConflict, resolveHostedBatchStatus } from "@/services/api/visionary-host/operation-state";
+import { buildHostedConfirmingNodeIds, buildProtectedHostedNodeIds, clearHostedPreflightGuard, hasHostedOperationConflict, HOST_IMAGE_ADMISSION_CONFIRMING, resolveHostedBatchStatus } from "@/services/api/visionary-host/operation-state";
 
 import { CanvasImageDeliveries } from "@/components/canvas/hosted/canvas-image-deliveries";
 import { HOST_IMAGE_DELIVERY_RETRY_EVENT, setHostImageDelivery, retryHostImageDelivery, withHostImageDeliveryProgress } from "@/stores/canvas/use-host-image-delivery-store";
@@ -197,6 +197,8 @@ type ActiveHostedOperation = {
     nodeId: string;
     clientOperationId: string;
     createdAt: number;
+    kind: "image" | "text";
+    status: string;
 };
 
 type HostProjectLeaseStatus = "pending" | "owned" | "blocked" | "unsupported" | "unavailable";
@@ -229,14 +231,17 @@ function restoreActiveHostedOperationGuards(nodes: CanvasNodeData[], records: Ac
     return nodes.map((node) => {
         const record = latestByNodeId.get(node.id);
         if (!record || (node.metadata?.hostOperationId && node.metadata.hostOperationId !== record.clientOperationId)) return node;
-        if (node.metadata?.hostOperationId === record.clientOperationId && node.metadata.status === NODE_STATUS_LOADING && node.metadata.errorDetails === "正在确认服务端任务状态，请勿重复生成。") return node;
+        const errorDetails = record.kind === "image" && record.status === "submitting"
+            ? HOST_IMAGE_ADMISSION_CONFIRMING
+            : "正在确认服务端任务状态，请勿重复生成。";
+        if (node.metadata?.hostOperationId === record.clientOperationId && node.metadata.status === NODE_STATUS_LOADING && node.metadata.errorDetails === errorDetails) return node;
         return {
             ...node,
             metadata: {
                 ...node.metadata,
                 hostOperationId: record.clientOperationId,
                 status: NODE_STATUS_LOADING,
-                errorDetails: "正在确认服务端任务状态，请勿重复生成。",
+                errorDetails,
             },
         };
     });
