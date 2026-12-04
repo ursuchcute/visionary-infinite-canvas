@@ -49,7 +49,7 @@ const result = await build({
         contents: `
             import { VISIONARY_HOSTED } from '@/constant/visionary-hosted';
             import { useCanvasStore, flushCanvasStorePersistence } from './src/stores/canvas/use-canvas-store';
-            import { useHostImageDeliveryStore, setHostImageDelivery } from './src/stores/canvas/use-host-image-delivery-store';
+            import { useHostImageDeliveryStore, setHostImageDelivery, withHostImageDeliveryProgress, hostImageProgressKey } from './src/stores/canvas/use-host-image-delivery-store';
             import { withRequestBudget } from './src/services/api/visionary-host/request-budget';
             import { markImageAwaitingDelivery } from './src/services/api/visionary-host/image-delivery-state';
             import { resolveHostedBatchStatus } from './src/services/api/visionary-host/operation-state';
@@ -61,7 +61,7 @@ const result = await build({
             ${functions.get("syncConnectedConfigStatus")}
             ${functions.get("recoveredHostedNodeId")}
             ${functions.get("recoveredHostedNodePosition")}
-            export { useCanvasStore, flushCanvasStorePersistence, useHostImageDeliveryStore };
+            export { useCanvasStore, flushCanvasStorePersistence, useHostImageDeliveryStore, hostImageProgressKey };
             export function createDelivery(env) {
                 const { projectId, nodesRef, connectionsRef, generationRequestsRef, controller, hostProjectLeaseRef, setNodes, updateProject, uploadImage, getImageBlob, message } = env;
                 const persistHostedRecoveryNodes = ${persistCallback};
@@ -111,11 +111,13 @@ function harness(nodes) {
         setNodes(update) {
             env.nodesRef.current = typeof update === "function" ? update(env.nodesRef.current) : update;
         },
-        async uploadImage(url) {
+        async uploadImage(url, { onProgress, onPreviewReady } = {}) {
             const id = url.split("/").at(-1);
             const gate = deferred();
             downloads.set(id, gate);
+            onProgress?.({ phase: "downloading", percent: 42 });
             const uploaded = await gate.promise;
+            onPreviewReady?.(uploaded.url);
             blobs.set(uploaded.storageKey, new Blob(["image"], { type: "image/png" }));
             return uploaded;
         },
@@ -137,8 +139,13 @@ writeBarrier = persistGate.promise;
 const first = concurrent.deliver(record("first")),
     second = concurrent.deliver(record("second"));
 await tick();
+const progressKey = api.hostImageProgressKey(concurrent.env.projectId, "second");
+assert.deepEqual(api.useHostImageDeliveryStore.getState().progressByNode[progressKey], {
+    phase: "downloading", percent: 42, operationId: "second", previewUrl: undefined,
+});
 concurrent.downloads.get("second").resolve(image("second"));
 await tick();
+assert.equal(api.useHostImageDeliveryStore.getState().progressByNode[progressKey], undefined);
 concurrent.downloads.get("first").resolve(image("first"));
 await tick();
 assert.deepEqual(

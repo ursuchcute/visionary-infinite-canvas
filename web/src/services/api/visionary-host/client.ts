@@ -1,4 +1,4 @@
-import { CANVAS_IMAGE_DELIVERY_HEADER } from "./image-delivery";
+import { CANVAS_IMAGE_DELIVERY_HEADER, CANVAS_IMAGE_DELIVERY_VERSION_HEADERS } from "./image-delivery";
 import { createImagePreflightDiagnostic, type ImagePreflightStage } from "./preflight-diagnostics";
 import localforage from "localforage";
 
@@ -241,7 +241,7 @@ export async function requestVisionaryHostImage(context: VisionaryHostRequestCon
     let admitted = false;
     try {
         const { response, payload } = await withRequestBudget(options?.signal, 90_000, async (signal) => {
-            const response = await hostResponse("/images", { method: "POST", body, signal, headers: { [CANVAS_IMAGE_DELIVERY_HEADER]: "1" } });
+            const response = await hostResponse("/images", { method: "POST", body, signal, headers: { ...CANVAS_IMAGE_DELIVERY_VERSION_HEADERS, [CANVAS_IMAGE_DELIVERY_HEADER]: "1" } });
             const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
             return { response, payload };
         });

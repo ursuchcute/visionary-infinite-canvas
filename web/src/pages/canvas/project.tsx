@@ -110,7 +110,7 @@ import {
 import { buildHostedConfirmingNodeIds, buildProtectedHostedNodeIds, clearHostedPreflightGuard, hasHostedOperationConflict, resolveHostedBatchStatus } from "@/services/api/visionary-host/operation-state";
 
 import { CanvasImageDeliveries } from "@/components/canvas/hosted/canvas-image-deliveries";
-import { HOST_IMAGE_DELIVERY_RETRY_EVENT, setHostImageDelivery, retryHostImageDelivery } from "@/stores/canvas/use-host-image-delivery-store";
+import { HOST_IMAGE_DELIVERY_RETRY_EVENT, setHostImageDelivery, retryHostImageDelivery, withHostImageDeliveryProgress } from "@/stores/canvas/use-host-image-delivery-store";
 import { resetImageDeliveryRetry } from "@/services/api/visionary-host/image-delivery-queue";
 import { hostedPendingImageMetadata, markImageAwaitingDelivery, markImagesAwaitingDelivery } from "@/services/api/visionary-host/image-delivery-state";
 import { withRequestBudget } from "@/services/api/visionary-host/request-budget";
@@ -169,9 +169,11 @@ const IMAGE_PROMPT_REVERSE_PRESET = `请根据参考图片反推一段适合用�
 2. 覆盖主体、构图、风格、光线、色彩、材质、镜头和氛围。
 3. 尽量写成可直接用于生图模型的完整提示词。`;
 
-async function persistGeneratedCanvasImage(image: GeneratedCanvasImage, nodeId: string, signal?: AbortSignal) {
+async function persistGeneratedCanvasImage(image: GeneratedCanvasImage, projectId: string, nodeId: string, signal?: AbortSignal) {
     try {
-        return await uploadImage(image.dataUrl, VISIONARY_HOSTED ? { signal, timeoutMs: 45_000 } : undefined);
+        if (!VISIONARY_HOSTED) return await uploadImage(image.dataUrl);
+        if (!image.operationId) return await uploadImage(image.dataUrl, { signal, timeoutMs: 45_000 });
+        return await withHostImageDeliveryProgress(projectId, nodeId, image.operationId, signal, (callbacks) => uploadImage(image.dataUrl, { signal, ...callbacks, timeoutMs: 45_000 }));
     } catch (error) {
         if (VISIONARY_HOSTED && image.operationId) {
             resetImageDeliveryRetry(image.operationId);
@@ -713,7 +715,8 @@ function InfiniteCanvasPage() {
                                 return true;
                             }
                             if (!record.imageUrl) return false;
-                            const image = await uploadImage(record.imageUrl, { signal: controller.signal, timeoutMs: 45_000 });
+                            const imageUrl = record.imageUrl;
+                            const image = await withHostImageDeliveryProgress(projectId, record.nodeId, record.clientOperationId, controller.signal, (callbacks) => uploadImage(imageUrl, { signal: controller.signal, ...callbacks, timeoutMs: 45_000 }));
                             controller.signal.throwIfAborted();
                             const currentNodes = nodesRef.current;
                             const target = currentNodes.find((node) => node.id === record.nodeId);
@@ -2779,7 +2782,7 @@ function InfiniteCanvasPage() {
                 const image = await requestEdit(generationConfig, prompt, [source], { id: `${node.id}-mask`, name: "mask.png", type: "image/png", dataUrl: payload.maskDataUrl }, hostRequestOptions("image", childId, controller.signal, node.id)).then(
                     (items) => items[0],
                 );
-                const uploaded = await persistGeneratedCanvasImage(image, childId, controller.signal);
+                const uploaded = await persistGeneratedCanvasImage(image, projectId, childId, controller.signal);
                 const size = fitNodeSize(uploaded.width, uploaded.height, node.width, node.height);
                 setNodes((prev) =>
                     prev.map((item) => (item.id === childId ? { ...item, width: size.width, height: size.height, metadata: { ...item.metadata, ...imageMetadata(uploaded), ...hostedGenerationMetadata(image), prompt, ...generationMetadata } } : item)),
@@ -2868,7 +2871,7 @@ function InfiniteCanvasPage() {
                     undefined,
                     hostRequestOptions("image", childId, controller.signal, node.id),
                 ).then((items) => items[0]);
-                const uploaded = await persistGeneratedCanvasImage(image, childId, controller.signal);
+                const uploaded = await persistGeneratedCanvasImage(image, projectId, childId, controller.signal);
                 const size = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
                 setNodes((prev) =>
                     prev.map((item) => (item.id === childId ? { ...item, width: size.width, height: size.height, metadata: { ...item.metadata, ...imageMetadata(uploaded), ...hostedGenerationMetadata(image), prompt, ...generationMetadata } } : item)),
@@ -3097,7 +3100,7 @@ function InfiniteCanvasPage() {
                     const image = refs.length
                         ? await requestEdit({ ...generationConfig, count: "1" }, fullPrompt, refs, undefined, hostRequestOptions("image", nodeId, controller.signal)).then((items) => items[0])
                         : await requestGeneration({ ...generationConfig, count: "1" }, fullPrompt, hostRequestOptions("image", nodeId, controller.signal)).then((items) => items[0]);
-                    const uploaded = await persistGeneratedCanvasImage(image, nodeId, controller.signal);
+                    const uploaded = await persistGeneratedCanvasImage(image, projectId, nodeId, controller.signal);
                     setNodes((prev) =>
                         prev.map((node) =>
                             node.id === nodeId
@@ -3279,7 +3282,7 @@ function InfiniteCanvasPage() {
                             const image = referenceImages.length
                                 ? await requestEdit({ ...generationConfig, count: "1" }, effectivePrompt, referenceImages, undefined, hostRequestOptions("image", targetId, controller.signal, nodeId, batchAdmissionGroupId)).then((items) => items[0])
                                 : await requestGeneration({ ...generationConfig, count: "1" }, effectivePrompt, hostRequestOptions("image", targetId, controller.signal, nodeId, batchAdmissionGroupId)).then((items) => items[0]);
-                            const uploaded = await persistGeneratedCanvasImage(image, targetId, controller.signal);
+                            const uploaded = await persistGeneratedCanvasImage(image, projectId, targetId, controller.signal);
                             const imageSize = inheritSourceSize ? resultSize : fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
                             setNodes((prev) => {
                                 const root = prev.find((node) => node.id === rootId);
@@ -3731,7 +3734,7 @@ function InfiniteCanvasPage() {
                 const image = useReferenceImages
                     ? await requestEdit(generationConfig, prompt, retryImages, undefined, hostRequestOptions("image", node.id, controller.signal, sourceNode.id)).then((items) => items[0])
                     : await requestGeneration(generationConfig, prompt, hostRequestOptions("image", node.id, controller.signal, sourceNode.id)).then((items) => items[0]);
-                const uploadedImage = await persistGeneratedCanvasImage(image, node.id, controller.signal);
+                const uploadedImage = await persistGeneratedCanvasImage(image, projectId, node.id, controller.signal);
                 const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
                 const imageSize = fitNodeSize(uploadedImage.width, uploadedImage.height, imageConfig.width, imageConfig.height);
                 const generationMetadata = savedImageMetadata?.generationType

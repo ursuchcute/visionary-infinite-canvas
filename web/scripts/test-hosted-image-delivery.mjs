@@ -518,6 +518,93 @@ handleFetch = async (url, init) => {
 };
 assert.equal(await (await fetchHostedCanvasImage(mediaPath)).blob.text(), "test-image");
 assert.deepEqual(requests.map(({ url }) => url), [mediaPath, directUrl, mediaPath, mediaPath]);
+// V2 can negotiate a relay when no public browser-direct URL is available.
+requests.length = 0;
+handleFetch = async (url, init) => {
+    if (url === relayUrl) return raster();
+    assert.equal(init.headers["X-Visionary-Canvas-Image-Delivery-Version"], "2");
+    if (init.headers["X-Visionary-Image-Relay"]) return relayPlan();
+    const plan = await canvasPlan().json();
+    return Response.json({ ...plan, sourceUrl: null }, { headers: { "Content-Type": "application/vnd.visionary.canvas-image-delivery+json" } });
+};
+assert.equal(await (await fetchHostedCanvasImage(mediaPath)).blob.text(), "test-image");
+assert.deepEqual(requests.map(({ url }) => url), [mediaPath, mediaPath, relayUrl]);
+
+// A direct attempt reaching its deadline must give the ticket response a
+// chance to arrive when the total budget is close to the relay + origin budget.
+requests.length = 0;
+const actualPerformance = globalThis.performance;
+const actualSetTimeout = globalThis.setTimeout;
+let monotonicNow = 0;
+globalThis.performance = { now: () => monotonicNow };
+globalThis.setTimeout = (callback, ms, ...args) => actualSetTimeout(() => {
+    if (ms === 1500 || ms === 3000) monotonicNow = ms;
+    callback(...args);
+}, ms === 1500 || ms === 3000 ? 1 : ms);
+try {
+    handleFetch = async (url, init) => {
+        if (url === directUrl) return new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
+        if (url === relayUrl) return raster();
+        if (init.headers?.["X-Visionary-Image-Relay"]) {
+            monotonicNow += 200;
+            return Response.json({ url: relayUrl, attemptSeconds: 20, originReserveSeconds: 8 }, { headers: { "Content-Type": "application/vnd.visionary.image-relay+json" } });
+        }
+        if (init.headers?.["X-Visionary-Canvas-Image-Delivery"]) {
+            const plan = await canvasPlan().json();
+            return Response.json({ ...plan, downloadBudgetSeconds: 31, relayAttemptSeconds: 20, originReserveSeconds: 8 }, { headers: { "Content-Type": "application/vnd.visionary.canvas-image-delivery+json" } });
+        }
+        return raster();
+    };
+    assert.equal(await (await fetchHostedCanvasImage(mediaPath)).blob.text(), "test-image");
+    assert.deepEqual(requests.map(({ url }) => url), [mediaPath, directUrl, mediaPath, relayUrl]);
+} finally {
+    globalThis.performance = actualPerformance;
+    globalThis.setTimeout = actualSetTimeout;
+}
+
+// Re-evaluate a ticket when the outlet configuration changes between the plan and the request.
+requests.length = 0;
+handleFetch = async (url, init) => {
+    if (url === directUrl) throw new TypeError("Cross-origin response blocked");
+    if (init.headers?.["X-Visionary-Image-Relay"]) return new Response(null, { status: 204 });
+    if (init.headers?.["X-Visionary-Canvas-Image-Delivery"]) return canvasPlan();
+    return raster();
+};
+assert.equal(await (await fetchHostedCanvasImage(mediaPath)).blob.text(), "test-image");
+assert.deepEqual(requests.map(({ url }) => url), [mediaPath, directUrl, mediaPath, mediaPath]);
+
+// A source can stall or truncate after progress has already been reported.
+requests.length = 0;
+handleFetch = async (url, init) => {
+    if (url === directUrl) return new Response(new ReadableStream({
+        start(controller) {
+            controller.enqueue(new Uint8Array(2));
+            controller.enqueue(new Uint8Array(5));
+            controller.close();
+        },
+    }), { headers: { "Content-Type": "image/png", "Content-Length": "10" } });
+    if (url === relayUrl) return new Response(null, { status: 502 });
+    if (init.headers?.["X-Visionary-Image-Relay"]) return relayPlan();
+    if (init.headers?.["X-Visionary-Canvas-Image-Delivery"]) return canvasPlan();
+    return new Response(new Uint8Array(512 * 1024), { headers: { "Content-Type": "image/png" } });
+};
+const deliveryProgress = [];
+await fetchHostedCanvasImage(mediaPath, undefined, 45_000, (value) => deliveryProgress.push(value));
+assert.deepEqual(requests.map(({ url }) => url), [mediaPath, directUrl, mediaPath, relayUrl, mediaPath]);
+assert.equal(deliveryProgress.at(0).phase, "connecting");
+assert.ok(deliveryProgress.some(({ phase, percent }) => phase === "downloading" && percent > 5 && percent < 90));
+assert.ok(deliveryProgress.some(({ phase, percent }) => phase === "switching" && percent > 5));
+assert.deepEqual(deliveryProgress.at(-1), { phase: "decoding", percent: 90 });
+const percentages = deliveryProgress.map(({ percent }) => percent).filter(Number.isFinite);
+assert.deepEqual(percentages, [...percentages].sort((a, b) => a - b));
+
+requests.length = 0;
+handleFetch = async () => new Response(new Uint8Array(512 * 1024), { headers: { "Content-Type": "image/png" } });
+const unknownProgress = [];
+await fetchHostedCanvasImage(mediaPath, undefined, 45_000, (value) => unknownProgress.push(value));
+assert.ok(unknownProgress.some(({ phase, percent, receivedBytes }) => phase === "downloading" && percent === undefined && receivedBytes === 512 * 1024));
+assert.equal(requests.length, 1);
+
 console.log("Canvas original image delivery covers direct, relay capacity fallback, truncated downloads and malformed descriptors.");
 
 await api.saveHostOperation(record("review-image", "pending", "review-project"));

@@ -5,7 +5,7 @@ import { readImageMeta } from "@/lib/image-utils";
 import { VISIONARY_HOSTED } from "@/constant/visionary-hosted";
 import { isCurrentVisionaryHostStorageKey, visionaryHostStorageKey } from "@/services/api/visionary-host/storage-namespace";
 import { withRequestBudget } from "@/services/api/visionary-host/request-budget";
-import { fetchHostedCanvasImage, isHostedCanvasImagePath } from "@/services/api/visionary-host/image-delivery";
+import { fetchHostedCanvasImage, isHostedCanvasImagePath, type ImageDeliveryProgress } from "@/services/api/visionary-host/image-delivery";
 
 export type UploadedImage = {
     url: string;
@@ -35,41 +35,52 @@ function storedImageCreatedAt(value: StoredImageValue | null) {
     return value instanceof Blob ? 0 : value?.createdAt || 0;
 }
 
-export async function uploadImage(input: string | Blob, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<UploadedImage> {
+export async function uploadImage(input: string | Blob, options: { signal?: AbortSignal; timeoutMs?: number; onProgress?: (progress: ImageDeliveryProgress) => void; onPreviewReady?: (url: string) => void } = {}): Promise<UploadedImage> {
     if (VISIONARY_HOSTED && typeof input === "string" && isHostedCanvasImagePath(input)) {
-        const original = await fetchHostedCanvasImage(input, options.signal, options.timeoutMs);
-        const remaining = original.storageDeadline - performance.now();
-        if (remaining <= 0) throw new DOMException("请求等待超时，请稍后重试。", "TimeoutError");
+        const original = await fetchHostedCanvasImage(input, options.signal, options.timeoutMs, options.onProgress);
+        const previewReady = (url: string) => {
+            options.onProgress?.({ phase: "saving", percent: 97 });
+            options.onPreviewReady?.(url);
+        };
         const { width, height, mimeType } = original;
         const meta = width && height && mimeType ? { width, height, mimeType } : undefined;
-        return withRequestBudget(options.signal, Math.min(options.timeoutMs ?? 45_000, remaining), (signal) => storeImage(original.blob, signal, meta));
+        return withRequestBudget(options.signal, options.timeoutMs ?? 45_000, (signal) =>
+            storeImage(original.blob, signal, meta, previewReady, true));
     }
     if (options.timeoutMs) return withRequestBudget(options.signal, options.timeoutMs, (signal) => storeImage(input, signal));
     return storeImage(input, options.signal);
 }
 
-async function storeImage(input: string | Blob, signal?: AbortSignal, imageMeta?: Awaited<ReturnType<typeof readImageMeta>>): Promise<UploadedImage> {
+async function storeImage(input: string | Blob, signal?: AbortSignal, imageMeta?: Awaited<ReturnType<typeof readImageMeta>>, onPreviewReady?: (url: string) => void, hosted = false): Promise<UploadedImage> {
     const blob = typeof input === "string" ? await imageInputToBlob(input, signal) : input;
     signal?.throwIfAborted();
     const storageKey = visionaryHostStorageKey(`image:${nanoid()}`);
-    await store.setItem(storageKey, { blob, createdAt: Date.now() } satisfies StoredImageValue);
-    // IndexedDB cannot be cancelled. Remove an orphan if its write finishes
-    // after the delivery deadline; never expose it to a newer canvas task.
-    if (signal?.aborted) {
-        void store.removeItem(storageKey).catch(() => undefined);
-        signal.throwIfAborted();
-    }
     const url = URL.createObjectURL(blob);
-    objectUrls.set(storageKey, url);
+    const revokePreview = () => URL.revokeObjectURL(url);
+    signal?.addEventListener("abort", revokePreview, { once: true });
     try {
+        // The same decoded Blob URL backs the provisional display and the saved node.
+        if (hosted && !imageMeta) {
+            const image = new Image();
+            image.src = url;
+            await image.decode();
+            signal?.throwIfAborted();
+            imageMeta = { width: image.naturalWidth, height: image.naturalHeight, mimeType: blob.type };
+        }
+        if (imageMeta) onPreviewReady?.(url);
+        await store.setItem(storageKey, { blob, createdAt: Date.now() } satisfies StoredImageValue);
+        // IndexedDB cannot be cancelled. Failed or late writes must not leave an orphan.
+        signal?.throwIfAborted();
         const meta = imageMeta ?? await readImageMeta(url);
         signal?.throwIfAborted();
+        objectUrls.set(storageKey, url);
         return { url, storageKey, width: meta.width, height: meta.height, bytes: blob.size, mimeType: blob.type || meta.mimeType };
     } catch (error) {
-        objectUrls.delete(storageKey);
-        URL.revokeObjectURL(url);
+        revokePreview();
         void store.removeItem(storageKey).catch(() => undefined);
         throw error;
+    } finally {
+        signal?.removeEventListener("abort", revokePreview);
     }
 }
 

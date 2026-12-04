@@ -7,6 +7,7 @@ import { formatBytes } from "@/lib/image-utils";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { buildNodeContext } from "@/lib/canvas/plugin-node-context";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { CanvasImageDeliveryOverlay } from "./hosted/canvas-image-deliveries";
 import { useCanvasInteractionStore } from "@/stores/canvas/use-canvas-interaction-store";
 import { useCanvasViewportStore } from "@/stores/canvas/use-canvas-viewport-store";
 import { CanvasResourceMentionTextarea } from "./canvas-resource-mention-textarea";
@@ -120,6 +121,8 @@ export const CanvasNode = React.memo(function CanvasNode({
     const [isEditingContent, setIsEditingContent] = useState(false);
     const [isEditingTitle, setIsEditingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState(data.title || "");
+    const showImageDelivery = data.type === CanvasNodeType.Image && Boolean(data.metadata?.hostOperationId)
+        && (data.metadata?.status === "loading" || Boolean(data.metadata?.hostImageDeliveryStatus));
     const hasImageContent = data.type === CanvasNodeType.Image && Boolean(data.metadata?.content);
     const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content);
     const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content);
@@ -449,6 +452,9 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onSetBatchPrimary={() => onSetBatchPrimary?.(data)}
                         groupChildCount={groupChildCount}
                     />
+                    {showImageDelivery ? (
+                        <CanvasImageDeliveryOverlay nodeId={data.id} operationId={data.metadata?.hostOperationId} pending={data.metadata?.hostImageDeliveryStatus === "pending"} theme={theme} />
+                    ) : null}
                 </div>
 
                 {showImageInfo && hasImageContent ? <ImageInfoBar node={data} /> : null}
