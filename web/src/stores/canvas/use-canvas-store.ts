@@ -225,8 +225,18 @@ export const useCanvasStore = create<CanvasStore>()(
                     projects: state.projects,
                 }) as StorageValue<CanvasStore>["state"],
             skipHydration: VISIONARY_HOSTED,
+            // A newer snapshot must never become an empty writable store.
+            ...(VISIONARY_HOSTED ? { migrate: () => { throw new Error("画布数据版本不兼容，请刷新页面。"); } } : {}),
+            // Mark hosted hydration in the merge itself. A setState callback
+            // here would schedule a write even on a failed or read-only load.
+            merge: (persisted, current) => {
+                if (!VISIONARY_HOSTED) return { ...current, ...(persisted as Partial<CanvasStore>) };
+                const projects = persisted === undefined ? [] : (persisted as CanvasStore).projects;
+                if (!Array.isArray(projects)) throw new Error("画布本地数据格式异常");
+                return { ...current, projects, hydrated: true };
+            },
             onRehydrateStorage: () => () => {
-                useCanvasStore.setState({ hydrated: true });
+                if (!VISIONARY_HOSTED) useCanvasStore.setState({ hydrated: true });
             },
         },
     ),
@@ -246,6 +256,7 @@ export async function reloadCanvasStoreFromPersistence() {
     }
     discardCanvasStorePersistenceQueue();
     await useCanvasStore.persist.rehydrate();
+    if (VISIONARY_HOSTED && !useCanvasStore.persist.hasHydrated()) throw new Error("画布本地数据读取失败，已暂停编辑。");
 }
 
 export function discardCanvasStorePersistenceQueue() {

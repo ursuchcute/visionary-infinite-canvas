@@ -56,6 +56,7 @@ function hostImageParameters(config: AiConfig) {
         ratio: config.imageAspectRatio || config.size,
         imageSize: config.imageResolution,
         quality: config.quality,
+        complexity: config.complexity,
         optimizeChineseText: false,
     };
 }

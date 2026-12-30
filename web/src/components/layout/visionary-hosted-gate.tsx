@@ -15,6 +15,7 @@ export function VisionaryHostedGate({ children }: { children: ReactNode }) {
     useEffect(() => {
         if (!VISIONARY_HOSTED) return;
         void initialize();
+        if (window.parent !== window) void import("@/pages/canvas").catch(() => undefined);
     }, [initialize]);
 
     useEffect(() => {

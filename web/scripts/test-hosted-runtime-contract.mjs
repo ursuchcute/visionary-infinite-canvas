@@ -243,7 +243,9 @@ assert.match(promptStore, /if \(!queuedPromptPersist\) queuedPromptPersist = que
 assert.match(promptStore, /persistedPromptSnapshot = queued\.value/);
 assert.ok(promptStore.indexOf("await localForageStorage.setItem") < promptStore.indexOf("persistedPromptSnapshot = queued.value"));
 assert.match(promptStore, /partialize: \(state\) => \(\{ prompts: state\.prompts \}\)/);
-assert.match(hostStore, /Promise\.allSettled\(\[useCanvasStore\.persist\.rehydrate\(\), useAssetStore\.persist\.rehydrate\(\), usePromptStore\.persist\.rehydrate\(\)\]\)/);
+assert.match(hostStore, /await useCanvasStore\.persist\.rehydrate\(\)/);
+assert.doesNotMatch(hostStore, /use(?:Asset|Prompt)Store\.persist\.rehydrate/);
+for (const store of [canvasStore, assetStore, promptStore]) assert.match(store, /!use\w+Store\.persist\.hasHydrated\(\)/);
 assert.match(canvasSidePanel, /if \(VISIONARY_HOSTED && added\) await flushAssetStorePersistence\(\);[\s\S]*message\.success\(`已添加 \$\{added\} 个资产`\)/);
 assert.match(canvasSidePanel, /if \(VISIONARY_HOSTED\) await flushPromptStorePersistence\(\);[\s\S]*message\.success\(editingPrompt \? "提示词已更新" : "提示词已添加"\)/);
 assert.match(promptEditorDialog, /onSave: \(value: PersonalPromptInput\) => void \| Promise<void>/);

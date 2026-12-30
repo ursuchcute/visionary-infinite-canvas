@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer, loadConfigFromFile } from "vite";
@@ -16,10 +18,12 @@ const upstream = http.createServer(async (req, res) => {
 });
 await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
 const original = process.env.VITE_VISIONARY_HOSTED;
+// Never invalidate optimized dependencies of a running local editor.
+const cacheDir = await mkdtemp(path.join(tmpdir(), "canvas-upload-vite-"));
 let dev;
 try {
     process.env.VITE_VISIONARY_HOSTED = "1";
-    dev = await createServer({ root, configFile: path.join(root, "vite.config.ts"), logLevel: "silent", server: { host: "127.0.0.1", port: 0, strictPort: true } });
+    dev = await createServer({ root, cacheDir, configFile: path.join(root, "vite.config.ts"), logLevel: "silent", server: { host: "127.0.0.1", port: 0, strictPort: true } });
     const proxy = dev.config.server.proxy[prefix];
     assert.equal(proxy.target, "https://555acb10d58a7ff33a36dc527b319fb0.r2.cloudflarestorage.com");
     // Exercise the actual Vite middleware against a local fake R2, including
@@ -44,6 +48,7 @@ try {
     console.log("Hosted video local upload: 13 checks passed (actual Vite proxy; fixed origin, scoped PUT, no session credentials forwarded; standalone unchanged).");
 } finally {
     if (dev) await dev.close();
+    await rm(cacheDir, { recursive: true, force: true });
     await new Promise((resolve) => upstream.close(resolve));
     if (original === undefined) delete process.env.VITE_VISIONARY_HOSTED;
     else process.env.VITE_VISIONARY_HOSTED = original;

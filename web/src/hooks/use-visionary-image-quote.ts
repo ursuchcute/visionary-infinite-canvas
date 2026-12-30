@@ -2,11 +2,11 @@ import { useEffect, useState } from "react";
 
 import { VISIONARY_HOSTED } from "@/constant/visionary-hosted";
 import { normalizeCanvasImageGenerationCount } from "@/lib/canvas/canvas-generation-limits";
-import { createVisionaryOperationContext, quoteVisionaryHostImage } from "@/services/api/visionary-host/client";
+import { createVisionaryOperationContext, quoteVisionaryHostImage, VisionaryHostApiError } from "@/services/api/visionary-host/client";
 import type { AiConfig } from "@/stores/use-config-store";
 
 export function useVisionaryImageQuote(projectId: string, nodeId: string, config: AiConfig, enabled: boolean) {
-    const [state, setState] = useState<{ loading: boolean; credits?: number; error?: string }>({ loading: false });
+    const [state, setState] = useState<{ loading: boolean; credits?: number; error?: string; invalidSpec?: boolean }>({ loading: false });
 
     useEffect(() => {
         if (!VISIONARY_HOSTED || !enabled || !config.model) {
@@ -25,20 +25,21 @@ export function useVisionaryImageQuote(projectId: string, nodeId: string, config
                     ratio: config.imageAspectRatio || config.size,
                     imageSize: config.imageResolution,
                     quality: config.quality,
+                    complexity: config.complexity,
                 },
                 controller.signal,
             )
-                .then((quote) => setState({ loading: false, credits: quote.estimatedCredits }))
+                .then((quote) => { if (!controller.signal.aborted) setState({ loading: false, credits: quote.estimatedCredits }); })
                 .catch((error) => {
                     if (controller.signal.aborted) return;
-                    setState({ loading: false, error: error instanceof Error ? error.message : "积分估算失败" });
+                    setState({ loading: false, invalidSpec: error instanceof VisionaryHostApiError && error.status === 400, error: error instanceof Error ? error.message : "积分估算失败" });
                 });
         }, 350);
         return () => {
             controller.abort();
             window.clearTimeout(timer);
         };
-    }, [config.imageAspectRatio, config.imageResolution, config.model, config.quality, config.size, enabled, nodeId, projectId]);
+    }, [config.imageAspectRatio, config.imageResolution, config.model, config.quality, config.complexity, config.size, enabled, nodeId, projectId]);
 
     const count = normalizeCanvasImageGenerationCount(config.count);
     return state.credits == null ? state : { ...state, credits: state.credits * count };

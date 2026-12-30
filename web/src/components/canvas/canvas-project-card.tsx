@@ -1,3 +1,4 @@
+import { editorIntent } from "@/lib/canvas/preload-editor";
 import { useMemo, useState } from "react";
 import { Check, Download, Maximize2, Pencil, Trash2, X } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -72,7 +73,7 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
     };
 
     return (
-        <article
+        <article {...editorIntent}
             className={cn(
                 "group cursor-pointer overflow-hidden rounded-[28px] border bg-white/75 shadow-[0_10px_40px_rgba(0,0,0,.06)] backdrop-blur transition duration-300 hover:-translate-y-1 hover:shadow-[0_18px_55px_rgba(0,0,0,.12)] dark:bg-white/[.035] dark:shadow-[0_10px_40px_rgba(0,0,0,.25)] dark:hover:bg-white/[.055] dark:hover:shadow-[0_18px_55px_rgba(0,0,0,.38)]",
                 selected ? "border-blue-500/70 ring-2 ring-blue-500/15" : "border-black/[.08] hover:border-black/15 dark:border-white/[.08] dark:hover:border-white/15",

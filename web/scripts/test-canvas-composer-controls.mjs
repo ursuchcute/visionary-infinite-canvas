@@ -50,7 +50,7 @@ assert.match(parameters, /<ParameterTrigger[^>]*value="标准"[^>]*readonly/);
 assert.match(promptPanel, /hideQuality=\{shouldHideCanvasImageQuality\(config\.model, node\.metadata\)\}/);
 assert.match(configPanel, /CanvasImageParameterControls[\s\S]*hideQuality=\{shouldHideCanvasImageQuality\(config\.model, node\.metadata\)\}/);
 assert.match(promptPanel, /normalizeCanvasImageModelPatch\(globalConfig, node\.metadata, model\)/);
-assert.match(promptPanel, /quality: shouldHideCanvasImageQuality\(model, nextMetadata\) \? "auto"/);
+assert.match(parameters, /quality: shouldHideCanvasImageQuality\(model, nextMetadata\) \? "auto"/);
 assert.match(generation, /shouldHideCanvasImageQuality\(model, node\?\.metadata\) \? "auto" : quality/);
 assert.match(generation, /displayedImageResolution = resolvedImageParameters && shouldUseStandardCanvasImageResolution\(model\) \? "standard"/);
 assert.match(generation, /resolveCanvasImageRequestResolution\(config, model, displayedImageResolution\)/);
@@ -62,6 +62,11 @@ assert.match(contextMenu, /window\.innerWidth - element\.offsetWidth/);
 assert.match(contextMenu, /window\.innerHeight - element\.offsetHeight/);
 
 assert.match(hostedConfig, /model\?\.label \|\| decoded\.model/);
+assert.match(modelPicker, /VISIONARY_HOSTED && capability === "image"/);
+for (const source of [modelPicker, parameters]) {
+    assert.match(source, /parameterPanelStyle\(/);
+    assert.match(source, /parameterOptionStyle\(/);
+}
 assert.match(modelPicker, /maintenanceEnabled/);
 assert.match(modelPicker, /（维护中）/);
 assert.match(modelPicker, /<SelectItem[^>]+disabled=\{inMaintenance\(model\)\}/);

@@ -91,7 +91,7 @@ function applyBootstrapConfig(bootstrap: VisionaryHostBootstrap) {
     const textModels = bootstrap.features.text ? bootstrap.text.models : [];
     const videoModels = bootstrap.features.video ? bootstrap.video?.models || [] : [];
     const models: ChannelModel[] = [
-        ...imageModels.map((model) => ({ name: model.id, label: model.label, capability: "image" as const, ratios: model.ratios, imageSizes: model.imageSizes })),
+        ...imageModels.map((model) => ({ name: model.id, label: model.label, capability: "image" as const, ratios: model.ratios, imageSizes: model.imageSizes, qualities: model.qualities, qualitiesBySize: model.qualitiesBySize })),
         ...textModels.map((model) => ({
             name: model.key,
             label: hostedTextModelLabel(model),
@@ -165,12 +165,9 @@ function normalizeBootstrapImageSize(value?: string) {
 }
 
 async function hydrateHostedUserStorage() {
-    const [{ useCanvasStore }, { useAssetStore }, { usePromptStore }] = await Promise.all([import("@/stores/canvas/use-canvas-store"), import("@/stores/use-asset-store"), import("@/stores/use-prompt-store")]);
-    // Bootstrap is read-only and runs before the route owns the Canvas writer
-    // lease. Wait for every store to finish even when one fails, so no sibling
-    // rehydrate continues mutating in-memory state after initialization reports
-    // failure.
-    const results = await Promise.allSettled([useCanvasStore.persist.rehydrate(), useAssetStore.persist.rehydrate(), usePromptStore.persist.rehydrate()]);
-    const rejected = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
-    if (rejected) throw rejected.reason;
+    // The list needs projects only. Load assets and prompts under the writer
+    // lease, so a late read cannot overwrite edits or race a different tab.
+    const { useCanvasStore } = await import("@/stores/canvas/use-canvas-store");
+    await useCanvasStore.persist.rehydrate();
+    if (!useCanvasStore.persist.hasHydrated()) throw new Error("画布项目读取失败，请重新打开画布。");
 }

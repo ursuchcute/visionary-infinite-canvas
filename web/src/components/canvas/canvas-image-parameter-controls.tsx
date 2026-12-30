@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
+import { parameterOptionStyle, parameterPanelStyle } from "@/components/canvas/canvas-parameter-styles";
+import { VISIONARY_HOSTED } from "@/constant/visionary-hosted";
+import { imageVersions } from "@/lib/canvas/image-families";
 import { imageQualityLabel } from "@/components/image-settings-panel";
 import { MAX_CANVAS_IMAGE_GENERATION_COUNT, normalizeCanvasImageGenerationCount } from "@/lib/canvas/canvas-generation-limits";
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -8,10 +11,10 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { modelOptionImageSizes, modelOptionName, modelOptionRatios, type AiConfig } from "@/stores/use-config-store";
 import type { CanvasNodeMetadata } from "@/types/canvas";
 
-export type CanvasImageResolution = "standard" | "2k" | "4k";
+export type CanvasImageResolution = "standard" | "2k" | "4k" | "8k";
 
-type ImageParameterPanel = "resolution" | "ratio" | "quality" | "count";
-type CanvasImageParameterPatch = Pick<CanvasNodeMetadata, "imageResolution" | "imageAspectRatio" | "quality" | "size" | "count">;
+type ImageParameterPanel = "resolution" | "ratio" | "quality" | "count" | "version" | "complexity";
+type CanvasImageParameterPatch = Pick<CanvasNodeMetadata, "model" | "complexity" | "imageResolution" | "imageAspectRatio" | "quality" | "size" | "count">;
 
 type CanvasImageParameterControlsProps = {
     config: AiConfig;
@@ -25,14 +28,26 @@ const RESOLUTION_OPTIONS: Array<{ value: CanvasImageResolution; label: string }>
     { value: "standard", label: "标准" },
     { value: "2k", label: "2K" },
     { value: "4k", label: "4K" },
+    { value: "8k", label: "8K" },
 ];
 
-const QUALITY_OPTIONS = [
-    { value: "auto", label: "自动" },
+const COMPLEXITY_OPTIONS = [
     { value: "low", label: "低" },
-    { value: "medium", label: "中" },
+    { value: "medium", label: "标准" },
     { value: "high", label: "高" },
 ];
+
+function qualityOptions(config: AiConfig, model: string, resolution: CanvasImageResolution) {
+    const name = modelOptionName(model);
+    const item = VISIONARY_HOSTED ? config.channels.find(c => c.id === "visionary-host")?.models.find(m => m.name === name) : undefined;
+    const size = resolutionLabelKey(resolution);
+    const values = item?.qualitiesBySize?.[size] ?? item?.qualities ?? ["auto", "low", "medium", "high"];
+    return values.map(value => ({ value, label: imageQualityLabel(value) }));
+}
+
+function resolutionLabelKey(resolution: CanvasImageResolution) {
+    return resolution === "standard" ? "1K" : resolution.toUpperCase();
+}
 
 export const CANVAS_IMAGE_ASPECT_RATIOS = ["auto", "1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9", "9:21", "2:1", "1:2", "5:4", "4:5", "3:1", "1:3"] as const;
 
@@ -41,22 +56,28 @@ export function CanvasImageParameterControls({ config, metadata, hideQuality = f
     const resolutionButtonRef = useRef<HTMLButtonElement>(null);
     const ratioButtonRef = useRef<HTMLButtonElement>(null);
     const qualityButtonRef = useRef<HTMLButtonElement>(null);
+    const versionButtonRef = useRef<HTMLButtonElement>(null);
+    const complexityButtonRef = useRef<HTMLButtonElement>(null);
     const countButtonRef = useRef<HTMLButtonElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
     const [activePanel, setActivePanel] = useState<ImageParameterPanel | null>(null);
     const [buttonRect, setButtonRect] = useState<DOMRect | null>(null);
     const forceStandardResolution = shouldUseStandardCanvasImageResolution(config.model);
     const ratioOptions = resolveCanvasImageAspectRatios(config, config.model);
-    const { resolution: resolvedResolution, ratio } = resolveCanvasImageParameters(metadata, ratioOptions);
-    const resolution = forceStandardResolution ? "standard" : resolvedResolution;
-    const quality = metadata?.quality || "auto";
+    const patch = normalizeCanvasImageModelPatch(config, metadata, config.model);
+    const { imageResolution: resolution, imageAspectRatio: ratio, quality, complexity } = patch;
+    const sizes = VISIONARY_HOSTED ? modelOptionImageSizes(config, config.model) : undefined;
+    const resolutionOptions = RESOLUTION_OPTIONS.filter(option => sizes?.length ? sizes.includes(resolutionLabelKey(option.value)) : option.value !== "8k");
+    const qualities = qualityOptions(config, config.model, resolution);
+    const versions = VISIONARY_HOSTED ? imageVersions(config, config.model) : [];
+    const version = versions.find(option => modelOptionName(option.value) === modelOptionName(config.model));
     const count = normalizeCount(metadata?.count ?? config.count);
 
     useEffect(() => {
         const explicitRatio = metadata?.imageAspectRatio;
-        if (!explicitRatio || ratioOptions.includes(explicitRatio)) return;
+        if (!config.model || !explicitRatio || ratioOptions.includes(explicitRatio)) return;
         onConfigPatch({ imageAspectRatio: ratio, size: resolveCanvasImageSize(resolution, ratio) });
-    }, [metadata?.imageAspectRatio, onConfigPatch, ratio, ratioOptions, resolution]);
+    }, [config.model, metadata?.imageAspectRatio, onConfigPatch, ratio, ratioOptions, resolution]);
 
     const updatePanel = (panel: ImageParameterPanel | null) => {
         setActivePanel(panel);
@@ -66,6 +87,8 @@ export function CanvasImageParameterControls({ config, metadata, hideQuality = f
     const buttonRefFor = (panel: ImageParameterPanel) => {
         if (panel === "resolution") return resolutionButtonRef;
         if (panel === "ratio") return ratioButtonRef;
+        if (panel === "version") return versionButtonRef;
+        if (panel === "complexity") return complexityButtonRef;
         if (panel === "quality") return qualityButtonRef;
         return countButtonRef;
     };
@@ -98,8 +121,10 @@ export function CanvasImageParameterControls({ config, metadata, hideQuality = f
         };
     }, [activePanel, onOpenChange]);
 
+    if (VISIONARY_HOSTED && !config.model) return null;
+
     const selectResolution = (nextResolution: CanvasImageResolution) => {
-        onConfigPatch({ imageResolution: nextResolution, imageAspectRatio: ratio, size: resolveCanvasImageSize(nextResolution, ratio) });
+        onConfigPatch(normalizeCanvasImageModelPatch(config, { ...metadata, imageResolution: nextResolution }, config.model));
         updatePanel(null);
     };
     const selectRatio = (nextRatio: string) => {
@@ -118,12 +143,16 @@ export function CanvasImageParameterControls({ config, metadata, hideQuality = f
                       resolution={resolution}
                       ratio={ratio}
                       ratioOptions={ratioOptions}
-                      quality={quality}
+                      resolutionOptions={resolutionOptions}
+                      extraOptions={activePanel === "version" ? versions : activePanel === "complexity" ? COMPLEXITY_OPTIONS : qualities}
+                      extraValue={activePanel === "version" ? version?.value : activePanel === "complexity" ? complexity : quality}
                       count={count}
                       onResolutionSelect={selectResolution}
                       onRatioSelect={selectRatio}
-                      onQualitySelect={(value) => {
-                          onConfigPatch({ imageResolution: resolution, imageAspectRatio: ratio, quality: value, size: resolveCanvasImageSize(resolution, ratio) });
+                      onExtraSelect={(value) => {
+                          if (activePanel === "version") onConfigPatch(normalizeCanvasImageModelPatch(config, metadata, value));
+                          else if (activePanel === "complexity") onConfigPatch({ complexity: value });
+                          else onConfigPatch({ imageResolution: resolution, imageAspectRatio: ratio, quality: value, size: resolveCanvasImageSize(resolution, ratio) });
                           updatePanel(null);
                       }}
                       onCountSelect={(value) => {
@@ -137,6 +166,8 @@ export function CanvasImageParameterControls({ config, metadata, hideQuality = f
 
     return (
         <>
+            {version && <ParameterTrigger buttonRef={versionButtonRef} label="版本" value={version.label} readonly={versions.length < 2} active={activePanel === "version"} theme={theme} onClick={() => updatePanel(activePanel === "version" ? null : "version")} />}
+            {complexity && <ParameterTrigger buttonRef={complexityButtonRef} label="复杂度" value={COMPLEXITY_OPTIONS.find(option => option.value === complexity)?.label || "标准"} active={activePanel === "complexity"} theme={theme} onClick={() => updatePanel(activePanel === "complexity" ? null : "complexity")} />}
             {forceStandardResolution ? (
                 <ParameterTrigger buttonRef={resolutionButtonRef} label="清晰度" value="标准" active={false} theme={theme} readonly />
             ) : (
@@ -206,11 +237,13 @@ function ImageParameterPortal({
     resolution,
     ratio,
     ratioOptions,
-    quality,
+    resolutionOptions,
+    extraOptions,
+    extraValue,
     count,
     onResolutionSelect,
     onRatioSelect,
-    onQualitySelect,
+    onExtraSelect,
     onCountSelect,
 }: {
     activePanel: ImageParameterPanel;
@@ -220,29 +253,30 @@ function ImageParameterPortal({
     resolution: CanvasImageResolution;
     ratio: string;
     ratioOptions: readonly string[];
-    quality: string;
+    resolutionOptions: typeof RESOLUTION_OPTIONS;
+    extraOptions: { value: string; label: string }[];
+    extraValue?: string;
     count: number;
     onResolutionSelect: (value: CanvasImageResolution) => void;
     onRatioSelect: (value: string) => void;
-    onQualitySelect: (value: string) => void;
+    onExtraSelect: (value: string) => void;
     onCountSelect: (value: number) => void;
 }) {
-    const width = activePanel === "ratio" ? 600 : activePanel === "quality" ? 320 : activePanel === "resolution" ? 260 : 236;
+    const width = activePanel === "ratio" ? 600 : activePanel === "version" ? 408 : activePanel === "quality" ? 368 : activePanel === "resolution" ? 320 : 260;
     const margin = 12;
     const left = Math.max(margin, Math.min(window.innerWidth - width - margin, buttonRect.left + buttonRect.width / 2 - width / 2));
-    const title = activePanel === "resolution" ? "清晰度" : activePanel === "ratio" ? "比例" : activePanel === "quality" ? "质量" : "生成数量";
+    const title = activePanel === "resolution" ? "清晰度" : activePanel === "ratio" ? "比例" : activePanel === "quality" ? "质量" : activePanel === "version" ? "版本" : activePanel === "complexity" ? "复杂度" : "生成数量";
     const style = {
         position: "fixed",
         zIndex: 1200,
         width: Math.min(width, window.innerWidth - margin * 2),
         left,
-        bottom: window.innerHeight - buttonRect.top + 8,
-        background: theme.toolbar.panel,
-        border: `1px solid ${theme.toolbar.border}`,
-        borderRadius: 16,
-        boxShadow: "0 18px 54px rgba(0, 0, 0, 0.28)",
-        padding: 12,
-        color: theme.node.text,
+        ...(buttonRect.top >= window.innerHeight - buttonRect.bottom
+            ? { bottom: window.innerHeight - buttonRect.top + 8 }
+            : { top: buttonRect.bottom + 8 }),
+        maxHeight: Math.max(buttonRect.top, window.innerHeight - buttonRect.bottom) - 20,
+        overflowY: "auto",
+        ...parameterPanelStyle(theme),
     } as const;
 
     return (
@@ -260,25 +294,25 @@ function ImageParameterPortal({
                 {title}
             </div>
             {activePanel === "resolution" ? (
-                <div className="grid grid-cols-3 gap-2">
-                    {RESOLUTION_OPTIONS.map((option) => (
+                <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${resolutionOptions.length}, minmax(0,1fr))` }}>
+                    {resolutionOptions.map((option) => (
                         <ParameterOption key={option.value} active={resolution === option.value} theme={theme} onClick={() => onResolutionSelect(option.value)}>
                             {option.label}
                         </ParameterOption>
                     ))}
                 </div>
             ) : activePanel === "ratio" ? (
-                <div className="grid grid-cols-8 gap-2">
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(64px,1fr))] gap-2">
                     {ratioOptions.map((option) => (
                         <ParameterOption key={option} active={ratio === option} theme={theme} onClick={() => onRatioSelect(option)}>
                             {ratioLabel(option)}
                         </ParameterOption>
                     ))}
                 </div>
-            ) : activePanel === "quality" ? (
-                <div className="grid grid-cols-4 gap-2">
-                    {QUALITY_OPTIONS.map((option) => (
-                        <ParameterOption key={option.value} active={quality === option.value} theme={theme} onClick={() => onQualitySelect(option.value)}>
+            ) : activePanel !== "count" ? (
+                <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(auto-fit, minmax(${activePanel === "version" ? 86 : 54}px, 1fr))` }}>
+                    {extraOptions.map((option) => (
+                        <ParameterOption key={option.value} active={extraValue === option.value} theme={theme} onClick={() => onExtraSelect(option.value)}>
                             {option.label}
                         </ParameterOption>
                     ))}
@@ -301,11 +335,7 @@ function ParameterOption({ active, theme, onClick, children }: { active: boolean
         <button
             type="button"
             className="h-10 cursor-pointer whitespace-nowrap rounded-xl px-2 text-xs font-semibold transition hover:opacity-75"
-            style={{
-                background: active ? theme.node.text : theme.node.fill,
-                color: active ? theme.node.panel : theme.node.text,
-                boxShadow: active ? "none" : `inset 0 0 0 1px ${theme.node.stroke}`,
-            }}
+            style={parameterOptionStyle(theme, active)}
             onClick={onClick}
         >
             {children}
@@ -319,20 +349,20 @@ export function resolveCanvasImageAspectRatios(config: AiConfig, model: string):
 }
 
 export function resolveCanvasImageParameters(
-    metadata?: Pick<CanvasNodeMetadata, "imageResolution" | "imageAspectRatio" | "size">,
+    metadata?: Pick<CanvasNodeMetadata, "model" | "complexity" | "imageResolution" | "imageAspectRatio" | "size">,
     ratioOptions: readonly string[] = CANVAS_IMAGE_ASPECT_RATIOS,
 ) {
     const explicitResolution = metadata?.imageResolution;
-    const resolution: CanvasImageResolution = explicitResolution === "2k" || explicitResolution === "4k" || explicitResolution === "standard" ? explicitResolution : inferResolution(metadata?.size);
+    const resolution: CanvasImageResolution = explicitResolution === "2k" || explicitResolution === "4k" || explicitResolution === "8k" || explicitResolution === "standard" ? explicitResolution : inferResolution(metadata?.size);
     const explicitRatio = metadata?.imageAspectRatio;
     const ratio = explicitRatio ? (ratioOptions.includes(explicitRatio) ? explicitRatio : ratioOptions[0] || "1:1") : inferRatio(metadata?.size, ratioOptions);
     return { resolution, ratio };
 }
 
-export function shouldHideCanvasImageQuality(model: string, metadata?: Pick<CanvasNodeMetadata, "imageResolution" | "imageAspectRatio" | "size">) {
+export function shouldHideCanvasImageQuality(model: string, metadata?: Pick<CanvasNodeMetadata, "model" | "complexity" | "imageResolution" | "imageAspectRatio" | "size">) {
     const name = modelOptionName(model).toLowerCase();
     const isBanana = name.includes("banana") || /gemini-(?:2[.]5-flash|3-pro|3[.]1-flash)-image/.test(name);
-    return isBanana || (name === "gpt-image-2" && resolveCanvasImageParameters(metadata).resolution === "standard");
+    return isBanana || (VISIONARY_HOSTED && name.startsWith("seedream-")) || (name === "gpt-image-2" && resolveCanvasImageParameters(metadata).resolution === "standard");
 }
 
 export function shouldUseStandardCanvasImageResolution(model: string) {
@@ -340,11 +370,13 @@ export function shouldUseStandardCanvasImageResolution(model: string) {
 }
 
 export function resolveCanvasImageRequestResolution(config: AiConfig, model: string, resolution: CanvasImageResolution): CanvasImageResolution {
-    if (resolution !== "standard") return resolution;
+    if (!VISIONARY_HOSTED && resolution !== "standard") return resolution;
     const supportedSizes = modelOptionImageSizes(config, model)?.map((size) => size.trim().toUpperCase());
-    if (!supportedSizes?.length || supportedSizes.includes("1K")) return "standard";
+    if (!supportedSizes?.length || supportedSizes.includes(resolutionLabelKey(resolution))) return resolution;
+    if (supportedSizes.includes("1K")) return "standard";
     if (supportedSizes.includes("2K")) return "2k";
     if (supportedSizes.includes("4K")) return "4k";
+    if (supportedSizes.includes("8K")) return "8k";
     return resolution;
 }
 
@@ -354,9 +386,9 @@ export function resolveCanvasImageSize(resolution: CanvasImageResolution, ratio:
     if (!rawWidth || !rawHeight) return "1:1";
     const landscape = rawWidth >= rawHeight;
     const ratioValue = landscape ? rawWidth / rawHeight : rawHeight / rawWidth;
-    let longEdge = resolution === "standard" ? 1024 * ratioValue : resolution === "2k" ? 2048 : 3840;
+    let longEdge = resolution === "standard" ? 1024 * ratioValue : resolution === "2k" ? 2048 : resolution === "8k" ? 7680 : 3840;
     let shortEdge = resolution === "standard" ? 1024 : longEdge / ratioValue;
-    const maxPixels = 3840 * 2160;
+    const maxPixels = resolution === "8k" ? 7680 * 4320 : 3840 * 2160;
     if (longEdge * shortEdge > maxPixels) {
         const scale = Math.sqrt(maxPixels / (longEdge * shortEdge));
         longEdge *= scale;
@@ -399,4 +431,19 @@ function ratioLabel(value: string) {
 
 function normalizeCount(value: string | number | undefined) {
     return normalizeCanvasImageGenerationCount(value);
+}
+
+// The toolbar, quote and queued generation must agree after switching families or versions.
+export function normalizeCanvasImageModelPatch(config: AiConfig, metadata: CanvasNodeMetadata | undefined, model: string) {
+    const current = resolveCanvasImageParameters(metadata, resolveCanvasImageAspectRatios(config, model));
+    const imageResolution = resolveCanvasImageRequestResolution(config, model, shouldUseStandardCanvasImageResolution(model) ? "standard" : current.resolution);
+    const imageAspectRatio = current.ratio;
+    const nextMetadata = { imageResolution, imageAspectRatio, size: resolveCanvasImageSize(imageResolution, imageAspectRatio) };
+    const available = qualityOptions(config, model, imageResolution);
+    const preferred = metadata?.quality || "auto";
+    const fallback = available.find(option => option.value === "medium") || available[0];
+    const quality = available.some(option => option.value === preferred) ? preferred : fallback?.value || "auto";
+    const complexity = VISIONARY_HOSTED && modelOptionName(model).startsWith("gpt-image-2.6-")
+        ? COMPLEXITY_OPTIONS.find(option => option.value === metadata?.complexity)?.value || "medium" : undefined;
+    return { model, ...nextMetadata, complexity, quality: shouldHideCanvasImageQuality(model, nextMetadata) ? "auto" : quality };
 }

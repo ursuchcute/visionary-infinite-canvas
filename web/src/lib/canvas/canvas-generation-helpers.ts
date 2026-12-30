@@ -1,10 +1,11 @@
+import { hostedImageSelection } from "@/lib/canvas/image-families";
 import { VISIONARY_HOSTED } from "@/constant/visionary-hosted";
 import { defaultConfig, modelMatchesCapability, type AiConfig } from "@/stores/use-config-store";
 import { resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { resolveMediaUrl } from "@/services/file-storage";
 import { imageMetadata, referenceUrl } from "@/lib/canvas/canvas-node-factory";
 import { normalizeCanvasImageGenerationCount } from "@/lib/canvas/canvas-generation-limits";
-import { resolveCanvasImageAspectRatios, resolveCanvasImageParameters, resolveCanvasImageRequestResolution, resolveCanvasImageSize, shouldHideCanvasImageQuality, shouldUseStandardCanvasImageResolution } from "@/components/canvas/canvas-image-parameter-controls";
+import { normalizeCanvasImageModelPatch, resolveCanvasImageAspectRatios, resolveCanvasImageParameters, resolveCanvasImageRequestResolution, resolveCanvasImageSize, shouldHideCanvasImageQuality, shouldUseStandardCanvasImageResolution } from "@/components/canvas/canvas-image-parameter-controls";
 import type { NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import type { CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
@@ -95,10 +96,10 @@ export function getInputSummary(inputs: NodeGenerationInput[]) {
 export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | undefined, mode: CanvasNodeGenerationMode): AiConfig {
     const defaultModel = mode === "image" ? config.imageModel : mode === "video" ? config.videoModel : mode === "audio" ? config.audioModel : config.textModel;
     const selectedModel = node?.metadata?.model;
-    const model = (VISIONARY_HOSTED && selectedModel && !modelMatchesCapability(config, selectedModel, mode) ? undefined : selectedModel) || defaultModel || (mode === "audio" ? defaultConfig.audioModel : config.model || defaultConfig.model);
+    const model = VISIONARY_HOSTED && mode === "image" ? hostedImageSelection(config, selectedModel) : (VISIONARY_HOSTED && selectedModel && !modelMatchesCapability(config, selectedModel, mode) ? undefined : selectedModel) || defaultModel || (mode === "audio" ? defaultConfig.audioModel : config.model || defaultConfig.model);
     const quality = node?.metadata?.quality || (mode === "image" ? "auto" : config.quality || defaultConfig.quality);
-    const ratioOptions = mode === "image" ? resolveCanvasImageAspectRatios(config, model) : [];
-    const resolvedImageParameters = mode === "image" ? resolveCanvasImageParameters(node?.metadata, ratioOptions) : null;
+    const ratioOptions = mode === "image" && !VISIONARY_HOSTED ? resolveCanvasImageAspectRatios(config, model) : [];
+    const resolvedImageParameters = mode === "image" && !VISIONARY_HOSTED ? resolveCanvasImageParameters(node?.metadata, ratioOptions) : null;
     const displayedImageResolution = resolvedImageParameters && shouldUseStandardCanvasImageResolution(model) ? "standard" : resolvedImageParameters?.resolution;
     const imageResolution = displayedImageResolution ? resolveCanvasImageRequestResolution(config, model, displayedImageResolution) : undefined;
     const imageRatio = resolvedImageParameters?.ratio;
@@ -109,6 +110,7 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         size: mode === "image" && imageResolution && imageRatio ? resolveCanvasImageSize(imageResolution, imageRatio) : node?.metadata?.size || (mode === "image" ? "1:1" : config.size || defaultConfig.size),
         imageResolution: imageResolution || node?.metadata?.imageResolution,
         imageAspectRatio: imageRatio || node?.metadata?.imageAspectRatio,
+        ...(VISIONARY_HOSTED && mode === "image" ? normalizeCanvasImageModelPatch(config, node?.metadata, model) : {}),
         background: node?.metadata?.background ?? config.background ?? defaultConfig.background,
         videoSeconds: node?.metadata?.seconds || config.videoSeconds || defaultConfig.videoSeconds,
         vquality: node?.metadata?.vquality || config.vquality || defaultConfig.vquality,

@@ -50,6 +50,8 @@ const result = await build({
             import { VISIONARY_HOSTED } from '@/constant/visionary-hosted';
             import { useCanvasStore, flushCanvasStorePersistence } from './src/stores/canvas/use-canvas-store';
             import { useHostImageDeliveryStore, setHostImageDelivery, withHostImageDeliveryProgress, hostImageProgressKey } from './src/stores/canvas/use-host-image-delivery-store';
+            import { isExpiredCanvasOriginal } from './src/services/api/visionary-host/image-delivery';
+            import { pauseExpiredImageDelivery } from './src/services/api/visionary-host/image-delivery-queue';
             import { withRequestBudget } from './src/services/api/visionary-host/request-budget';
             import { markImageAwaitingDelivery } from './src/services/api/visionary-host/image-delivery-state';
             import { resolveHostedBatchStatus } from './src/services/api/visionary-host/operation-state';

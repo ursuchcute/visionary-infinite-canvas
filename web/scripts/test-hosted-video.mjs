@@ -558,7 +558,7 @@ const catalogStubs = {
     "@/services/api/visionary-host/session": "export const startVisionaryHostSession = async callbacks => { globalThis.__videoTests.session = callbacks; await callbacks.onBootstrap(globalThis.__videoTests.bootstrap); return () => {}; };",
     "@/services/api/visionary-host/client": "export const fetchVisionaryHostBootstrap = async () => globalThis.__videoTests.bootstrap; export const refreshVisionaryHostCredits = fetchVisionaryHostBootstrap;",
     "@/services/api/visionary-host/storage-namespace": "export const setVisionaryHostStorageNamespace = () => {};",
-    "@/stores/canvas/use-canvas-store": "export const useCanvasStore = {persist:{rehydrate:async()=>{}}};",
+    "@/stores/canvas/use-canvas-store": "export const useCanvasStore = {persist:{hasHydrated:()=>true,rehydrate:async()=>{}}};",
     "@/stores/use-asset-store": "export const useAssetStore = {persist:{rehydrate:async()=>{}}};",
     "@/stores/use-prompt-store": "export const usePromptStore = {persist:{rehydrate:async()=>{}}};",
 };
@@ -619,18 +619,22 @@ const generationBundle = await build({
         contents: `
 import { defaultConfig, modelMatchesCapability } from './src/hosted/config-store';
 const VISIONARY_HOSTED=true;
+import { hostedImageSelection } from './src/lib/canvas/image-families';
+const normalizeCanvasImageModelPatch=(_config,_metadata,model)=>({model});
 const resolveCanvasImageAspectRatios=()=>[],resolveCanvasImageParameters=()=>null,shouldUseStandardCanvasImageResolution=()=>false,resolveCanvasImageRequestResolution=()=>'',resolveCanvasImageSize=()=>'',shouldHideCanvasImageQuality=()=>false;
 ${buildConfigSource}
 `,
         resolveDir: root,
         loader: "ts",
     },
+    alias: { "@/stores/use-config-store": path.join(root, "src/hosted/config-store.ts") },
     bundle: true,
     platform: "node",
     format: "esm",
     write: false,
 });
 const generation = await import(`data:text/javascript;base64,${Buffer.from(generationBundle.outputFiles[0].text).toString("base64")}`);
+check(() => assert.equal(generation.buildGenerationConfig(configured, { metadata: { model: "visionary-host::seedream-5.0-flash" } }, "image").model, ""));
 check(() => assert.equal(generation.buildGenerationConfig(configured, { metadata: { model: "visionary-host::minimax-h3" } }, "image").model, configured.imageModel));
 check(() => assert.equal(generation.buildGenerationConfig(configured, { metadata: { model: configured.imageModel } }, "video").model, configured.videoModel));
 check(() => assert.equal(generation.buildGenerationConfig(configured, { metadata: { model: "visionary-host::minimax-h3" } }, "text").model, configured.textModel));

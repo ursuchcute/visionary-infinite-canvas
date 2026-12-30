@@ -36,7 +36,8 @@ export type CanvasNodeMetadata = {
     generationType?: CanvasImageGenerationType;
     model?: string;
     size?: string;
-    imageResolution?: "standard" | "2k" | "4k";
+    imageResolution?: "standard" | "2k" | "4k" | "8k";
+    complexity?: string;
     imageAspectRatio?: string;
     quality?: string;
     background?: string;

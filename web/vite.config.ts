@@ -52,6 +52,31 @@ const hostedAliases = visionaryHosted
       ]
     : [];
 
+// Hosted analytics are disabled. Keep theme initialization synchronous under
+// the existing CSP but fingerprint it like the main JS and CSS.
+function hostedStartupAssets(): Plugin {
+    return {
+        name: "visionary-hosted-startup-assets",
+        apply: "build",
+        enforce: "post",
+        generateBundle(_, bundle) {
+            const html = bundle["index.html"];
+            if (html?.type !== "asset") throw new Error("Missing hosted index.");
+            const theme = this.emitFile({ type: "asset", name: "theme-init.js", source: readFileSync(resolve(webDir, "public/theme-init.js")) });
+            const source = String(html.source)
+                .replace('src="/theme-init.js"', `src="${publicBase}${this.getFileName(theme)}"`)
+                .replace('<script src="/config.js"></script>', "");
+            html.source = source;
+            const hints = Array.from(source.matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g), ([, url]) => {
+                const type = url.endsWith(".css") ? "style" : "script";
+                const cors = url.endsWith(this.getFileName(theme)) ? "" : " crossorigin";
+                return `<link rel="preload" as="${type}"${cors} href="${url}">`;
+            });
+            this.emitFile({ type: "asset", fileName: "canvas-warmup.html", source: '<!doctype html><meta charset="utf-8">' + hints.join("") });
+        },
+    };
+}
+
 function hostedBuildMetadata(): Plugin {
     return {
         name: "visionary-hosted-build-metadata",
@@ -129,7 +154,7 @@ export default defineConfig({
     // release/local launchers. Never merge repository .env files into that
     // security boundary.
     envDir: visionaryHosted ? false : undefined,
-    plugins: [react(), ...(visionaryHosted ? [hostedBuildMetadata()] : [localPluginsManifest()])],
+    plugins: [react(), ...(visionaryHosted ? [hostedBuildMetadata(), hostedStartupAssets()] : [localPluginsManifest()])],
     server: {
         headers: visionaryHosted
             ? {

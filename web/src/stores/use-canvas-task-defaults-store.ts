@@ -5,7 +5,7 @@ import { CanvasNodeType, type CanvasNodeMetadata, type CanvasNodeTypeId } from "
 
 const CANVAS_TASK_DEFAULTS_STORE_KEY = "infinite-canvas:task-defaults";
 
-type ImageTaskDefaults = Pick<CanvasNodeMetadata, "model" | "size" | "imageResolution" | "imageAspectRatio" | "quality" | "background" | "count">;
+type ImageTaskDefaults = Pick<CanvasNodeMetadata, "model" | "size" | "imageResolution" | "complexity" | "imageAspectRatio" | "quality" | "background" | "count">;
 type TextTaskDefaults = Pick<CanvasNodeMetadata, "model">;
 
 type CanvasTaskDefaultsStore = {
@@ -43,6 +43,7 @@ export const useCanvasTaskDefaultsStore = create<CanvasTaskDefaultsStore>()(
                             imageResolution: metadata?.imageResolution,
                             imageAspectRatio: metadata?.imageAspectRatio,
                             quality: metadata?.quality,
+                            complexity: metadata?.complexity,
                             background: metadata?.background,
                             count: metadata?.count,
                         }),

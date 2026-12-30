@@ -332,6 +332,18 @@ api.scheduleImageDeliveries([fiveFailures], undefined, async () => {
 await tick();
 assert.equal(failedAttempts, 6);
 assert.equal(notifications.has("five-failures"), false);
+const gone = record("expired", "completed", "five-project");
+let expiredAttempts = 0;
+for (let attempt = 0; attempt < 3; attempt++) {
+    api.scheduleImageDeliveries([gone], undefined, async () => {
+        expiredAttempts++;
+        api.pauseExpiredImageDelivery("expired");
+        return false;
+    });
+    await tick();
+    testNow += 100_000;
+}
+assert.equal(expiredAttempts, 1);
 Date.now = originalNow;
 
 // Shrink real production deadlines for tests. The server returns headers, then
@@ -456,7 +468,7 @@ await assert.rejects(api.requestVisionaryHostImage({...missingContext,clientOper
 await tick();assert.equal(preflightEvents.length,beforeCancel);
 console.log('Actual local persistence, compression and cancellation preflight regressions passed.');
 
-const { fetchHostedCanvasImage } = await bundle("export * from './src/services/api/visionary-host/image-delivery';");
+const { fetchHostedCanvasImage, getImageDeliveryStats } = await bundle("export * from './src/services/api/visionary-host/image-delivery'; export * from './src/services/api/visionary-host/image-delivery-metrics';");
 const mediaPath = "/api/canvas/v1/images/test-generation/media";
 const directUrl = "https://infinite-oss.online/example.png";
 const relayUrl = "https://crazybee.top/image-relay/test";
@@ -468,7 +480,84 @@ const relayPlan = () => Response.json({
     url: relayUrl, attemptSeconds: 80, originReserveSeconds: 30, backup: { url: backupUrl, validForMs: 60_000 },
 }, { headers: { "Content-Type": "application/vnd.visionary.image-relay+json" } });
 const raster = () => new Response("test-image", { headers: { "Content-Type": "image/png", "Content-Length": "10" } });
-globalThis.createImageBitmap = async () => ({ width: 16, height: 16, close() {} });
+globalThis.Image = class {
+    naturalWidth = 16;
+    naturalHeight = 16;
+    async decode() {}
+    removeAttribute() {}
+};
+
+{
+    // Uneven packet sizes, full block boundaries and trailing bytes, with both
+    // Fetch byte streams and ordinary streams returned by service workers.
+    const block = 4 * 1024 * 1024;
+    for (const native of [true, false]) {
+        for (const length of [917, 2 * block, 4 * block + 113]) {
+            const input = Buffer.alloc(length);
+            for (let i = 0; i < length; i += 997) input[i] = (i % 251) + 1;
+            const packets = [];
+            handleFetch = async () => {
+                let offset = 0;
+                const body = native ? new Blob([input]) : new ReadableStream({
+                    pull(controller) {
+                        if (offset >= length) return controller.close();
+                        const chunk = input.subarray(offset, offset + 73257);
+                        controller.enqueue(chunk);
+                        offset += chunk.length;
+                    },
+                });
+                return new Response(body, { headers: {
+                    "Content-Type": "image/png", "X-Visionary-Canvas-Original": "8K",
+                    ...(native ? { "Content-Length": String(length) } : {}),
+                } });
+            };
+            const result = await fetchHostedCanvasImage(mediaPath, undefined, 5000, event => packets.push(event));
+            assert.equal(result.blob.type, "image/png");
+            assert.ok(input.equals(Buffer.from(await result.blob.arrayBuffer())));
+            assert.equal(packets.at(-1).phase, "decoding");
+            assert.ok(packets.length < 64);
+            URL.revokeObjectURL(result.decodedUrl);
+        }
+    }
+    const { withLargeImageDecode } = await bundle("export * from './src/services/large-image-decode';");
+    const held = deferred();
+    const ready = new AbortController();
+    const withdrawn = new AbortController();
+    const order = [];
+    const running = withLargeImageDecode(ready.signal, () => held.promise);
+    const cancelled = withLargeImageDecode(withdrawn.signal, async () => order.push("unexpected"));
+    const failed = withLargeImageDecode(ready.signal, async () => {
+        order.push("failed");
+        throw new Error("invalid image");
+    });
+    const following = withLargeImageDecode(ready.signal, async () => order.push("done"));
+    withdrawn.abort();
+    await assert.rejects(cancelled, { name: "AbortError" });
+    assert.deepEqual(order, []);
+    held.resolve();
+    await running;
+    await assert.rejects(failed, /invalid image/);
+    await following;
+    assert.deepEqual(order, ["failed", "done"]);
+    const paused = new AbortController();
+    const stuck = withLargeImageDecode(paused.signal, () => new Promise(() => {}));
+    const display = withLargeImageDecode(ready.signal, async () => order.push("display"), true);
+    const delivery = withLargeImageDecode(ready.signal, async () => order.push("delivery"));
+    paused.abort();
+    await assert.rejects(stuck, { name: "AbortError" });
+    await Promise.all([display, delivery]);
+    assert.deepEqual(order.slice(-2), ["delivery", "display"]);
+    let cancelledReader = false;
+    const pendingBody = new AbortController();
+    handleFetch = async () => new Response(new ReadableStream({
+        type: "bytes",
+        pull() { pendingBody.abort(); },
+        cancel() { cancelledReader = true; },
+    }), { headers: { "Content-Type": "image/png", "X-Visionary-Canvas-Original": "8K" } });
+    await assert.rejects(fetchHostedCanvasImage(mediaPath, pendingBody.signal), { name: "AbortError" });
+    assert.ok(cancelledReader);
+    console.log("8K byte integrity, progress, queued cancellation and decode recovery passed.");
+}
 
 requests.length = 0;
 handleFetch = async (url, init) => {
@@ -605,6 +694,139 @@ await fetchHostedCanvasImage(mediaPath, undefined, 45_000, (value) => unknownPro
 assert.ok(unknownProgress.some(({ phase, percent, receivedBytes }) => phase === "downloading" && percent === undefined && receivedBytes === 512 * 1024));
 assert.equal(requests.length, 1);
 
+requests.length = 0;
+// Oversized declarations exercise both limits without allocating a large file.
+const largeResponse = (mib, large) => new Response("short", { headers: {
+    "Content-Type": "image/png", "Content-Length": String(mib * 1024 * 1024),
+    ...(large ? { "X-Visionary-Canvas-Original": "8K" } : {}),
+} });
+handleFetch = async () => largeResponse(70, false);
+await assert.rejects(fetchHostedCanvasImage(mediaPath), /原图内容无效/);
+handleFetch = async () => largeResponse(70, true);
+await assert.rejects(fetchHostedCanvasImage(mediaPath), /原图下载不完整/);
+handleFetch = async () => largeResponse(385, true);
+await assert.rejects(fetchHostedCanvasImage(mediaPath), /原图内容无效/);
+
+assert.equal(requests.length, 3);
+
+// Application and relay responses are simulated. Every request must stay read-only.
+const tierPlan = (originalSize, sourceUrl = null) => Response.json({
+    originalSize, sourceUrl, downloadBudgetSeconds: 260, directAttemptTimeoutMs: 60_000, directStallTimeoutMs: 16_000,
+    relayAttemptSeconds: 80, originReserveSeconds: 30, originAttemptTimeoutMs: 120_000,
+}, { headers: { "Content-Type": "application/vnd.visionary.canvas-image-delivery+json" } });
+const tierTicket = (tier, url = relayUrl) => Response.json({
+    url, tier, attemptSeconds: tier === "8k" ? 240 : 45, originReserveSeconds: 30,
+    backup: { url: backupUrl, validForMs: 60_000 },
+}, { headers: { "Content-Type": "application/vnd.visionary.image-relay+json" } });
+const relayHeader = "X-Visionary-Image-Relay";
+const sizeHeader = "X-Visionary-Image-Bytes";
+const planHeader = "X-Visionary-Canvas-Image-Delivery";
+const routeLog = () => requests.map(({ url, init }) => {
+    assert.equal(init.method ?? "GET", "GET");
+    if (url !== mediaPath) {
+        assert.equal(init.credentials, "omit");
+        return url;
+    }
+    if (!init.headers?.[relayHeader] && !init.headers?.[planHeader]) return "origin";
+    assert.equal(init.headers["X-Visionary-Relay-Tiers"], "v2");
+    return init.headers[planHeader] ? "plan" : init.headers[sizeHeader] ?? "ticket";
+});
+for (const status of [429, 502, 503, 504, "network"]) {
+    requests.length = 0;
+    handleFetch = async (url, init) => {
+        if (url === relayUrl) {
+            if (status === "network") throw new TypeError("offline");
+            return new Response(null, { status });
+        }
+        if (url === backupUrl) return raster();
+        return init.headers?.[planHeader] ? tierPlan("8K", directUrl) : tierTicket("8k");
+    };
+    await fetchHostedCanvasImage(mediaPath);
+    assert.deepEqual(routeLog(), ["plan", "ticket", relayUrl, backupUrl]);
+    assert.ok(Number(requests[1].init.headers["X-Visionary-Image-Relay-Remaining-Ms"]) > 510000);
+}
+for (const again of [false, true]) {
+    requests.length = 0;
+    handleFetch = async (url, init) => {
+        if (url === relayUrl || (url === backupUrl && again)) return new Response(null, {status:413});
+        if (url === backupUrl) return raster();
+        if (init.headers[planHeader]) return tierPlan("4K");
+        if (init.headers[sizeHeader]) return tierTicket("4k", backupUrl);
+        return init.headers[relayHeader] ? relayPlan() : raster();
+    };
+    await fetchHostedCanvasImage(mediaPath);
+    assert.deepEqual(routeLog(), ["plan", "ticket", relayUrl, "oversize", backupUrl, ...(again ? ["origin"] : [])]);
+}
+requests.length = 0;
+handleFetch = async (url, init) => {
+    if (url === directUrl) return largeResponse(25, false);
+    if (url === relayUrl) return raster();
+    return init.headers[planHeader] ? tierPlan("4K", directUrl) : tierTicket("4k");
+};
+await fetchHostedCanvasImage(mediaPath);
+assert.deepEqual(routeLog(), ["plan", directUrl, String(25 * 1024 * 1024), relayUrl]);
+requests.length = 0;
+handleFetch = async (url, init) => {
+    if (url === directUrl) throw new TypeError("offline");
+    if (init.headers[planHeader]) return tierPlan("8K", directUrl);
+    if (init.headers[relayHeader]) return new Response(null, {status:204});
+    return largeResponse(70, true);
+};
+await assert.rejects(fetchHostedCanvasImage(mediaPath), /原图下载不完整/);
+assert.deepEqual(routeLog(), ["plan", "ticket", directUrl, "origin"]);
+for (const status of [401, 403, 410]) {
+    requests.length = 0;
+    handleFetch = async (url, init) => init.headers[planHeader] ? tierPlan("8K") : new Response(null, { status });
+    await assert.rejects(fetchHostedCanvasImage(mediaPath), (error) => error.status === status);
+    assert.deepEqual(routeLog(), ["plan", "ticket"]);
+}
+requests.length = 0;
+handleFetch = async (url, init) => init.headers?.[planHeader] ? tierPlan("4K", directUrl) : raster();
+await fetchHostedCanvasImage(mediaPath);
+assert.deepEqual(routeLog(), ["plan", directUrl]);
+// A corrupt direct response must be discarded before retry. Only the winning
+// object URL is transferred to storage. Cancellation never starts a new leg.
+{
+    const decode = Image.prototype.decode;
+    const revoke = URL.revokeObjectURL;
+    const seen = [], revoked = [];
+    try {
+        URL.revokeObjectURL = (url) => { revoked.push(url); revoke(url); };
+        Image.prototype.decode = async function () {
+            seen.push(this.src);
+            if (seen.length === 1) throw new DOMException("corrupt", "EncodingError");
+        };
+        requests.length = 0;
+        handleFetch = async (url, init) => {
+            if (url === directUrl || url === relayUrl) return raster();
+            return init.headers[planHeader] ? tierPlan("4K", directUrl) : tierTicket("4k");
+        };
+        const result = await fetchHostedCanvasImage(mediaPath);
+        assert.deepEqual(routeLog(), ["plan", directUrl, String("test-image".length), relayUrl]);
+        assert.equal(seen.length, 2);
+        assert.deepEqual(revoked, [seen[0]]);
+        assert.equal(result.decodedUrl, seen[1]);
+        URL.revokeObjectURL(result.decodedUrl);
+
+        const cancel = new AbortController();
+        requests.length = 0;
+        Image.prototype.decode = async function () {
+            seen.push(this.src);
+            cancel.abort();
+        };
+        await assert.rejects(fetchHostedCanvasImage(mediaPath, cancel.signal), { name: "AbortError" });
+        assert.deepEqual(routeLog(), ["plan", directUrl]);
+        assert.equal(seen.length, 3);
+        assert.deepEqual(revoked, seen);
+    } finally {
+        Image.prototype.decode = decode;
+        URL.revokeObjectURL = revoke;
+    }
+}
+
+
+assert.ok(getImageDeliveryStats().some(({stage, ok}) => stage === "backup" && ok >= 5));
+assert.ok(getImageDeliveryStats().some(({stage, failed}) => stage === "download" && failed >= 3));
 console.log("Canvas original image delivery covers direct, relay capacity fallback, truncated downloads and malformed descriptors.");
 
 await api.saveHostOperation(record("review-image", "pending", "review-project"));
@@ -629,3 +851,30 @@ await api.recoverStoredVisionaryHostImages("review-project", () => assert.fail("
 assert.equal(requests.length, beforeReviewScan);
 await api.decideVisionaryHostImageFallback("generation-review-image", "accept");
 assert.deepEqual(reviewRequests, [{ decision: "accept" }]);
+
+// Compare actual serialized quote and generation payloads, never a live endpoint.
+for (const spec of [
+    { model: "gemini-nano-banana-3", imageSize: "8K", quality: "auto", ratio: "1:8" },
+    { model: "gpt-image-2.6-sunburst", imageSize: "4K", quality: "max", complexity: "high", ratio: "1:1" },
+    { model: "gpt-image-2.5-flare", imageSize: "2K", quality: "xhigh", ratio: "3:4" },
+    { model: "grok-imagine-image-2.0", imageSize: "1K", quality: "low", ratio: "19.5:9" },
+]) {
+    const posted = [];
+    const id = "variant-" + spec.model;
+    const ctx = { projectId: id, nodeId: id, clientOperationId: id };
+    handleFetch = async (url, init) => {
+        posted.push(JSON.parse(init.body));
+        if (url.endsWith("/quote")) return Response.json({ estimatedCredits: 42, remainingCredits: 100 });
+        return Response.json({ status: "failed", error: "mock terminal", operationId: id });
+    };
+    await api.quoteVisionaryHostImage(ctx, spec);
+    await assert.rejects(api.requestVisionaryHostImage(ctx, "prompt", spec, []), /mock terminal/);
+    assert.equal(posted.length, 2);
+    for (const payload of posted) {
+        for (const [key, expected] of Object.entries(spec)) assert.equal(payload[key], expected);
+        assert.equal(payload.complexity, spec.complexity);
+    }
+}
+const beforeOverLimit = requests.length;
+await assert.rejects(api.requestVisionaryHostImage(context, "prompt", { model: "grok-imagine-image-2.0" }, [{}, {}, {}, {}]), /最多支持 3 张/);
+assert.equal(requests.length, beforeOverLimit);

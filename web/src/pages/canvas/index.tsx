@@ -1,3 +1,4 @@
+import { editorIntent } from "@/lib/canvas/preload-editor";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { App, Button } from "antd";
@@ -143,7 +144,7 @@ export default function CanvasPage() {
                             </Button>
                         ) : null}
                         {hasProjects ? (
-                            <Button className={primaryButtonClass} loading={creating} icon={<Plus className="size-4" />} onClick={() => void createAndEnter()}>
+                            <Button className={primaryButtonClass} loading={creating} {...editorIntent} icon={<Plus className="size-4" />} onClick={() => void createAndEnter()}>
                                 新建画布
                             </Button>
                         ) : null}
@@ -168,7 +169,7 @@ export default function CanvasPage() {
                                 <Sparkles className="size-5" />
                             </span>
                             <h2 className="mt-5 text-2xl font-semibold tracking-tight">开始第一张无限画布</h2>
-                            <Button className={`${primaryButtonClass} mt-7`} loading={creating} icon={<Plus className="size-4" />} onClick={() => void createAndEnter()}>
+                            <Button className={`${primaryButtonClass} mt-7`} loading={creating} {...editorIntent} icon={<Plus className="size-4" />} onClick={() => void createAndEnter()}>
                                 新建画布
                             </Button>
                         </div>

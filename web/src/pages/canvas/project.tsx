@@ -111,7 +111,8 @@ import { buildHostedConfirmingNodeIds, buildProtectedHostedNodeIds, clearHostedP
 
 import { CanvasImageDeliveries } from "@/components/canvas/hosted/canvas-image-deliveries";
 import { HOST_IMAGE_DELIVERY_RETRY_EVENT, setHostImageDelivery, retryHostImageDelivery, withHostImageDeliveryProgress } from "@/stores/canvas/use-host-image-delivery-store";
-import { resetImageDeliveryRetry } from "@/services/api/visionary-host/image-delivery-queue";
+import { isExpiredCanvasOriginal } from "@/services/api/visionary-host/image-delivery";
+import { pauseExpiredImageDelivery, resetImageDeliveryRetry } from "@/services/api/visionary-host/image-delivery-queue";
 import { hostedPendingImageMetadata, markImageAwaitingDelivery, markImagesAwaitingDelivery } from "@/services/api/visionary-host/image-delivery-state";
 import { withRequestBudget } from "@/services/api/visionary-host/request-budget";
 
@@ -176,6 +177,11 @@ async function persistGeneratedCanvasImage(image: GeneratedCanvasImage, projectI
         return await withHostImageDeliveryProgress(projectId, nodeId, image.operationId, signal, (callbacks) => uploadImage(image.dataUrl, { signal, ...callbacks, timeoutMs: 45_000 }));
     } catch (error) {
         if (VISIONARY_HOSTED && image.operationId) {
+            if (isExpiredCanvasOriginal(error)) {
+                pauseExpiredImageDelivery(image.operationId);
+                setHostImageDelivery({ projectId, operationId: image.operationId, status: "failed", error: error.message });
+                throw new VisionaryHostImageDeliveryPendingError(image.operationId, nodeId, error.message);
+            }
             resetImageDeliveryRetry(image.operationId);
             throw new VisionaryHostImageDeliveryPendingError(image.operationId, nodeId, "图片已生成且不会重复扣分，领取暂未完成。请重新领取原图。");
         }
@@ -446,7 +452,8 @@ function InfiniteCanvasPage() {
                 .request(canvasStoreLockName(), { mode: "exclusive", ifAvailable: true }, async (lock) => {
                     if (cancelled) return;
                     if (!lock) {
-                        setHostProjectLease({ projectId, status: "blocked" });
+                        // The previous view may still be finishing its final flush.
+                        if (retryDelay > 100) setHostProjectLease({ projectId, status: "blocked" });
                         retryTimer = window.setTimeout(acquireLease, retryDelay);
                         retryDelay = 1_000;
                         return;
@@ -461,7 +468,8 @@ function InfiniteCanvasPage() {
                     if (!cancelled) setHostProjectLease({ projectId, status: "unavailable" });
                 });
         };
-        acquireLease();
+        // Let a cancelled development mount exit before requesting the lock.
+        queueMicrotask(acquireLease);
 
         return () => {
             cancelled = true;
@@ -801,7 +809,8 @@ function InfiniteCanvasPage() {
                         } catch (error) {
                             if (controller.signal.aborted) return false;
                             if (record.status === "completed") {
-                                const details = error instanceof DOMException && error.name === "QuotaExceededError" ? "浏览器存储空间不足，请释放空间后重新领取原图。" : "图片已生成，领取暂未完成。可以重新领取原图，不会再次扣分。";
+                                if (isExpiredCanvasOriginal(error)) pauseExpiredImageDelivery(record.clientOperationId);
+                                const details = isExpiredCanvasOriginal(error) ? error.message : error instanceof DOMException && error.name === "QuotaExceededError" ? "浏览器存储空间不足，请释放空间后重新领取原图。" : "图片已生成，领取暂未完成。可以重新领取原图，不会再次扣分。";
                                 setHostImageDelivery({ projectId, operationId: record.clientOperationId, status: "failed", error: details });
                                 setNodes((prev) =>
                                     prev.map((node) =>
@@ -3005,6 +3014,9 @@ function InfiniteCanvasPage() {
                                       model: undefined,
                                       size: undefined,
                                       quality: undefined,
+                                      complexity: undefined,
+                                      imageResolution: undefined,
+                                      imageAspectRatio: undefined,
                                       count: undefined,
                                       references: undefined,
                                       primaryImageId: undefined,
@@ -3644,6 +3656,7 @@ function InfiniteCanvasPage() {
                           ...effectiveConfig,
                           model: savedImageMetadata.model || effectiveConfig.imageModel || effectiveConfig.model,
                           quality: savedImageMetadata.quality || effectiveConfig.quality,
+                          complexity: savedImageMetadata.complexity,
                           size: savedImageMetadata.size || effectiveConfig.size,
                           imageResolution: savedImageMetadata.imageResolution,
                           imageAspectRatio: savedImageMetadata.imageAspectRatio,
@@ -3748,6 +3761,9 @@ function InfiniteCanvasPage() {
                           model: generationConfig.model,
                           size: generationConfig.size,
                           quality: generationConfig.quality,
+                          complexity: generationConfig.complexity,
+                          imageResolution: generationConfig.imageResolution,
+                          imageAspectRatio: generationConfig.imageAspectRatio,
                           ...(generationConfig.background ? { background: generationConfig.background } : {}),
                           count: savedImageMetadata.count || 1,
                           references: savedImageMetadata.references,
@@ -3979,12 +3995,11 @@ function InfiniteCanvasPage() {
     );
 
     if (VISIONARY_HOSTED && hostProjectLeaseStatus !== "owned") {
+        if (hostProjectLeaseStatus === "pending") return <CanvasRefreshShell />;
         const leaseMessage =
-            hostProjectLeaseStatus === "pending"
-                ? "正在安全打开画布…"
-                : hostProjectLeaseStatus === "blocked"
-                  ? "画布功能已在另一个标签页中使用。请关闭另一个画布页面后刷新，避免本地项目或生成任务互相覆盖。"
-                  : hostProjectLeaseStatus === "unsupported"
+            hostProjectLeaseStatus === "blocked"
+                ? "另一个标签页正在编辑画布。关闭该页面后，这里会自动重试。"
+                : hostProjectLeaseStatus === "unsupported"
                     ? "当前浏览器不支持画布所需的安全编辑锁。请升级浏览器后再试。"
                     : "画布本地数据暂时无法安全读取。请检查浏览器存储空间或隐私设置后刷新重试。";
         return (
@@ -3995,10 +4010,9 @@ function InfiniteCanvasPage() {
                     <button
                         type="button"
                         className="mt-6 rounded-xl bg-orange-500 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-orange-400 disabled:cursor-wait disabled:opacity-60"
-                        disabled={hostProjectLeaseStatus === "pending"}
                         onClick={() => window.location.reload()}
                     >
-                        {hostProjectLeaseStatus === "pending" ? "正在打开" : "刷新重试"}
+                        刷新重试
                     </button>
                 </div>
             </main>

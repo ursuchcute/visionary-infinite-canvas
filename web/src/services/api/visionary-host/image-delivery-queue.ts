@@ -6,6 +6,10 @@ const running = new Set<string>();
 const retries = new Map<string, { attempts: number; after: number }>();
 const MAX_CONCURRENT_DELIVERIES = 2;
 
+export function pauseExpiredImageDelivery(operationId: string) {
+    retries.set(visionaryHostStorageKey(operationId), { attempts: 0, after: Infinity });
+}
+
 export function resetImageDeliveryRetry(operationId: string) {
     retries.delete(visionaryHostStorageKey(operationId));
 }
@@ -27,6 +31,7 @@ export function scheduleImageDeliveries(records: VisionaryHostOperationRecord[],
                     retries.delete(key);
                     clearHostImageDelivery(record.clientOperationId);
                 } else {
+                    if (retries.get(key)?.after === Infinity) return;
                     const attempts = (retry?.attempts || 0) + 1;
                     retries.set(key, { attempts, after: Date.now() + Math.min(60_000, 3_000 * 2 ** Math.min(attempts, 5)) });
                     if (record.status === "completed" && getHostImageDelivery(record.clientOperationId)?.status === "receiving") {

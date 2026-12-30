@@ -8,6 +8,8 @@ export type ChannelModel = {
     capability: ModelCapability;
     ratios?: string[];
     imageSizes?: string[];
+    qualitiesBySize?: Record<string, string[]>;
+    qualities?: string[];
 };
 export type ModelChannel = {
     id: string;
@@ -35,7 +37,8 @@ export type AiConfig = {
     systemPrompt: string;
     quality: string;
     size: string;
-    imageResolution?: "standard" | "2k" | "4k";
+    imageResolution?: "standard" | "2k" | "4k" | "8k";
+    complexity?: string;
     imageAspectRatio?: string;
     background: string;
     count: string;

@@ -138,8 +138,11 @@ export async function startVisionaryHostSession(callbacks: VisionaryHostSessionC
             .then(async () => {
                 if (!message.ticket || Date.parse(message.expiresAt) <= Date.now()) throw new Error("画布登录票据已过期，请重新打开画布。");
                 const exchange = await exchangeVisionaryHostTicket(message.ticket, launch.nonce);
-                const bootstrap = await fetchVisionaryHostBootstrap();
+                if (disposed) return;
+                const bootstrap = await fetchVisionaryHostBootstrap(exchange.bootstrap);
+                if (disposed) return;
                 await callbacks.onBootstrap(bootstrap);
+                if (disposed) return;
                 scheduleRefresh(exchange.expiresAt);
                 const established: VisionaryCanvasSessionEstablishedMessage = {
                     type: "visionary.canvas.session.established",
@@ -153,6 +156,16 @@ export async function startVisionaryHostSession(callbacks: VisionaryHostSessionC
                 }
             })
             .catch((error) => {
+                if (disposed) return;
+                if (error instanceof VisionaryHostApiError && error.status === 429) {
+                    const retryAfterSeconds = error.retryAfterSeconds || 60;
+                    if (firstTicketSettled) {
+                        if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+                        refreshTimer = window.setTimeout(requestTicket, retryAfterSeconds * 1000);
+                        return;
+                    }
+                    port.postMessage({ type: "visionary.canvas.rate-limited", protocolVersion: VISIONARY_HOST_PROTOCOL_VERSION, nonce: launch.nonce, retryAfterSeconds });
+                }
                 const messageText = error instanceof Error ? error.message : "画布连接失败，请重新打开。";
                 if (!firstTicketSettled) {
                     firstTicketSettled = true;

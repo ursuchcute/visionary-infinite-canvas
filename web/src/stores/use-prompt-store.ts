@@ -75,6 +75,7 @@ export async function reloadPromptStoreFromPersistence() {
     queuedPromptPersist = null;
     persistedPromptSnapshot = null;
     await usePromptStore.persist.rehydrate();
+    if (VISIONARY_HOSTED && !usePromptStore.persist.hasHydrated()) throw new Error("画布本地数据读取失败，已暂停编辑。");
 }
 
 const promptStorage = {
@@ -121,7 +122,19 @@ export const usePromptStore = create<PromptStore>()(
             storage: createJSONStorage(() => promptStorage),
             partialize: (state) => ({ prompts: state.prompts }) as PromptStore,
             skipHydration: VISIONARY_HOSTED,
-            onRehydrateStorage: () => () => usePromptStore.setState({ hydrated: true }),
+            // A newer snapshot must never become an empty writable store.
+            ...(VISIONARY_HOSTED ? { migrate: () => { throw new Error("画布数据版本不兼容，请刷新页面。"); } } : {}),
+            // Mark hosted hydration in the merge itself. A setState callback
+            // here would schedule a write even on a failed or read-only load.
+            merge: (persisted, current) => {
+                if (!VISIONARY_HOSTED) return { ...current, ...(persisted as Partial<PromptStore>) };
+                const prompts = persisted === undefined ? [] : (persisted as PromptStore).prompts;
+                if (!Array.isArray(prompts)) throw new Error("画布本地数据格式异常");
+                return { ...current, prompts, hydrated: true };
+            },
+            onRehydrateStorage: () => () => {
+                if (!VISIONARY_HOSTED) usePromptStore.setState({ hydrated: true });
+            },
         },
     ),
 );

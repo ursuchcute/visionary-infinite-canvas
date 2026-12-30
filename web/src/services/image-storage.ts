@@ -5,6 +5,7 @@ import { readImageMeta } from "@/lib/image-utils";
 import { VISIONARY_HOSTED } from "@/constant/visionary-hosted";
 import { isCurrentVisionaryHostStorageKey, visionaryHostStorageKey } from "@/services/api/visionary-host/storage-namespace";
 import { withRequestBudget } from "@/services/api/visionary-host/request-budget";
+import { measureImageDelivery } from "@/services/api/visionary-host/image-delivery-metrics";
 import { fetchHostedCanvasImage, isHostedCanvasImagePath, type ImageDeliveryProgress } from "@/services/api/visionary-host/image-delivery";
 
 export type UploadedImage = {
@@ -44,18 +45,24 @@ export async function uploadImage(input: string | Blob, options: { signal?: Abor
         };
         const { width, height, mimeType } = original;
         const meta = width && height && mimeType ? { width, height, mimeType } : undefined;
-        return withRequestBudget(options.signal, options.timeoutMs ?? 45_000, (signal) =>
-            storeImage(original.blob, signal, meta, previewReady, true));
+        try {
+            return await measureImageDelivery("save", options.signal, () => withRequestBudget(options.signal, options.timeoutMs ?? 45_000, (signal) =>
+                storeImage(original.blob, signal, meta, previewReady, true, original.decodedUrl)));
+        } catch (error) {
+            // The caller can be cancelled before the storage callback starts.
+            if (original.decodedUrl) URL.revokeObjectURL(original.decodedUrl);
+            throw error;
+        }
     }
     if (options.timeoutMs) return withRequestBudget(options.signal, options.timeoutMs, (signal) => storeImage(input, signal));
     return storeImage(input, options.signal);
 }
 
-async function storeImage(input: string | Blob, signal?: AbortSignal, imageMeta?: Awaited<ReturnType<typeof readImageMeta>>, onPreviewReady?: (url: string) => void, hosted = false): Promise<UploadedImage> {
+async function storeImage(input: string | Blob, signal?: AbortSignal, imageMeta?: Awaited<ReturnType<typeof readImageMeta>>, onPreviewReady?: (url: string) => void, hosted = false, decodedUrl?: string): Promise<UploadedImage> {
     const blob = typeof input === "string" ? await imageInputToBlob(input, signal) : input;
     signal?.throwIfAborted();
     const storageKey = visionaryHostStorageKey(`image:${nanoid()}`);
-    const url = URL.createObjectURL(blob);
+    const url = decodedUrl ?? URL.createObjectURL(blob);
     const revokePreview = () => URL.revokeObjectURL(url);
     signal?.addEventListener("abort", revokePreview, { once: true });
     try {

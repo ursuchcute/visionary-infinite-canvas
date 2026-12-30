@@ -1,3 +1,4 @@
+import { hostedImageSelection } from "@/lib/canvas/image-families";
 import { resolveHostedVideoParameters } from "@/hosted/video-parameters";
 import { useVisionaryHostStore } from "@/stores/use-visionary-host-store";
 import type { CSSProperties } from "react";
@@ -11,7 +12,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "@/components/canvas/canvas-audio-settings-popover";
 import { CanvasVideoSettingsPopover } from "@/components/canvas/canvas-video-settings-popover";
-import { CanvasImageParameterControls, shouldHideCanvasImageQuality } from "./canvas-image-parameter-controls";
+import { CanvasImageParameterControls, normalizeCanvasImageModelPatch, shouldHideCanvasImageQuality } from "./canvas-image-parameter-controls";
 import type { CanvasGenerationMode, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 import { VISIONARY_HOSTED } from "@/constant/visionary-hosted";
 
@@ -115,13 +116,13 @@ export function CanvasConfigNodePanel({ node, isRunning, isConfirming = false, i
                 </button>
             </div>
 
-            <div className={`mb-2 grid min-w-0 cursor-default items-center gap-2 ${mode === "image" || mode === "video" || mode === "audio" ? "grid-cols-[minmax(0,1fr)_148px]" : "grid-cols-1"}`} onMouseDown={(event) => event.stopPropagation()}>
-                <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability={mode} showIcon={false} onMissingConfig={() => openConfigDialog(true)} fullWidth />
+            <div className={`mb-2 grid min-w-0 cursor-default items-center gap-2 ${(mode === "image" && !VISIONARY_HOSTED) || mode === "video" || mode === "audio" ? "grid-cols-[minmax(0,1fr)_148px]" : "grid-cols-1"}`} onMouseDown={(event) => event.stopPropagation()}>
+                <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, mode === "image" && VISIONARY_HOSTED ? normalizeCanvasImageModelPatch(globalConfig, node.metadata, model) : { model })} capability={mode} showIcon={false} onMissingConfig={() => openConfigDialog(true)} fullWidth />
                 {mode === "video" ? (
                     <CanvasVideoSettingsPopover config={config} imageCount={inputSummary.imageCount} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                 ) : mode === "image" && VISIONARY_HOSTED ? (
-                    <div className="flex min-w-0 items-center overflow-x-auto">
-                            <CanvasImageParameterControls config={config} metadata={node.metadata} hideQuality={shouldHideCanvasImageQuality(config.model, node.metadata)} onConfigPatch={(patch) => onConfigChange(node.id, patch)} />
+                    <div className="flex min-w-0 flex-wrap items-center">
+                        <CanvasImageParameterControls config={config} metadata={node.metadata} hideQuality={shouldHideCanvasImageQuality(config.model, node.metadata)} onConfigPatch={(patch) => onConfigChange(node.id, patch)} />
                     </div>
                 ) : mode === "image" ? (
                     <CanvasImageSettingsPopover config={config} placement="topRight" autoAdjustOverflow={false} buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })} />
@@ -134,7 +135,7 @@ export function CanvasConfigNodePanel({ node, isRunning, isConfirming = false, i
                 type="primary"
                 className="mt-auto !h-9 !w-full !cursor-pointer !rounded-lg"
                 danger={isRunning}
-                disabled={showConfirming || (!isRunning && (!canGenerate || videoUnavailable))}
+                disabled={showConfirming || (!isRunning && (!canGenerate || videoUnavailable || (VISIONARY_HOSTED && mode === "image" && !config.model)))}
                 onMouseDown={(event) => event.stopPropagation()}
                 onClick={() => (showConfirming ? undefined : isRunning ? onStop(node.id) : onGenerate(node.id))}
             >
@@ -175,7 +176,7 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
     const defaultModel = mode === "image" ? globalConfig.imageModel : mode === "video" ? globalConfig.videoModel : mode === "audio" ? globalConfig.audioModel : globalConfig.textModel;
     const fallbackModel = mode === "image" ? defaultConfig.imageModel : mode === "video" ? defaultConfig.videoModel : mode === "audio" ? defaultConfig.audioModel : defaultConfig.textModel;
     const currentModel = node.metadata?.model;
-    const model = currentModel && modelMatchesCapability(globalConfig, currentModel, mode)
+    const model = VISIONARY_HOSTED && mode === "image" ? hostedImageSelection(globalConfig, currentModel) : currentModel && modelMatchesCapability(globalConfig, currentModel, mode)
         ? currentModel
         : defaultModel && modelMatchesCapability(globalConfig, defaultModel, mode)
             ? defaultModel
@@ -185,6 +186,7 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         model,
         quality: node.metadata?.quality || globalConfig.quality || defaultConfig.quality,
         size: node.metadata?.size || globalConfig.size || defaultConfig.size,
+        ...(VISIONARY_HOSTED && mode === "image" ? normalizeCanvasImageModelPatch(globalConfig, node?.metadata, model) : {}),
         background: node.metadata?.background ?? globalConfig.background ?? defaultConfig.background,
         videoSeconds: node.metadata?.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds,
         vquality: node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality,

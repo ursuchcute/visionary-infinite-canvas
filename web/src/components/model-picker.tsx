@@ -1,7 +1,12 @@
 import { useEffect, useId, useMemo, useState } from "react";
+import { Select as SelectPrimitive } from "radix-ui";
 import { Cpu } from "lucide-react";
 
-import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { parameterOptionStyle, parameterPanelStyle } from "@/components/canvas/canvas-parameter-styles";
+import { canvasThemes } from "@/lib/canvas-theme";
+import { useThemeStore } from "@/stores/use-theme-store";
+import { Select, SelectContent, SelectGroup, SelectLabel, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { familyChoices, imageFamily } from "@/lib/canvas/image-families";
 import { cn } from "@/lib/utils";
 import { modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 import { publicAssetUrl } from "@/constant/env";
@@ -28,9 +33,11 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
         [capability, config, value],
     );
     const current = value || "";
+    const imageTheme = useThemeStore((state) => VISIONARY_HOSTED && capability === "image" ? canvasThemes[state.theme] : undefined);
+    const choices = useMemo(() => imageTheme ? familyChoices(options, current) : options, [imageTheme, options, current]);
     const videoModels = useVisionaryHostStore((state) => VISIONARY_HOSTED && capability === "video" ? state.bootstrap?.video?.models : undefined);
     const inMaintenance = (model: string) => videoModels?.some((item) => item.id === modelOptionName(model) && item.maintenanceEnabled) ?? false;
-    const label = (model: string) => `${modelOptionLabel(config, model)}${inMaintenance(model) ? "（维护中）" : ""}`;
+    const label = (model: string) => `${(imageTheme && imageFamily(model)) || modelOptionLabel(config, model)}${inMaintenance(model) ? "（维护中）" : ""}`;
 
     useEffect(() => {
         const closeOtherPicker = (event: Event) => {
@@ -56,7 +63,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 className={cn(
                     "canvas-composer-model-picker h-8 w-fit max-w-full gap-2 rounded-full border border-input bg-transparent px-3 text-sm font-normal shadow-sm transition-colors",
                     fullWidth ? "w-full min-w-0 justify-start" : "min-w-[9rem] justify-start",
-                    "data-[state=open]:border-ring data-[state=open]:ring-2 data-[state=open]:ring-ring/20",
+                    !imageTheme && "data-[state=open]:border-ring data-[state=open]:ring-2 data-[state=open]:ring-ring/20",
                     inMaintenance(current) && "text-muted-foreground",
                     className,
                 )}
@@ -69,15 +76,36 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
             </SelectTrigger>
             <SelectContent
                 data-canvas-no-zoom
-                className="z-[1200] w-80 max-w-[calc(100vw-24px)] rounded-xl border border-border/70 bg-popover p-1 shadow-xl"
+                className={imageTheme
+                    ? "z-[1200] w-[420px] max-w-[calc(100vw-24px)] max-h-[min(var(--radix-select-content-available-height),26rem)] ring-0 data-[side=top]:translate-y-0 data-[side=bottom]:translate-y-0"
+                    : "z-[1200] w-80 max-w-[calc(100vw-24px)] rounded-xl border border-border/70 bg-popover p-1 shadow-xl"}
+                style={imageTheme && parameterPanelStyle(imageTheme)}
                 position="popper"
-                align="start"
-                side="bottom"
-                sideOffset={6}
+                align={imageTheme ? "center" : "start"}
+                side={imageTheme ? "top" : "bottom"}
+                sideOffset={imageTheme ? 8 : 6}
+                collisionPadding={imageTheme ? 12 : undefined}
                 onPointerDown={(event) => event.stopPropagation()}
                 onMouseDown={(event) => event.stopPropagation()}
             >
-                {options.length ? (
+                {imageTheme && options.length ? (
+                    <SelectGroup className="p-0">
+                        <SelectLabel className="mb-2 p-0 font-medium" style={{ color: imageTheme.node.muted }}>模型</SelectLabel>
+                        <div className="grid grid-cols-2 gap-2 max-[340px]:grid-cols-1" onKeyDown={moveImageFocus}>
+                            {choices.map((model) => (
+                                <SelectPrimitive.Item
+                                    key={model}
+                                    value={model}
+                                    textValue={label(model)}
+                                    className="flex min-h-10 min-w-0 cursor-pointer items-center justify-center rounded-xl px-2 py-1 text-center text-xs font-semibold text-balance transition-opacity hover:opacity-75 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-current outline-none select-none [overflow-wrap:anywhere]"
+                                    style={parameterOptionStyle(imageTheme, current === model)}
+                                >
+                                    <SelectPrimitive.ItemText>{label(model)}</SelectPrimitive.ItemText>
+                                </SelectPrimitive.Item>
+                            ))}
+                        </div>
+                    </SelectGroup>
+                ) : options.length ? (
                     options.map((model) => (
                         <SelectItem key={model} value={model} textValue={label(model)} disabled={inMaintenance(model)}>
                             <ModelLabel label={label(model)} model={model} showIcon={showIcon} />
@@ -91,6 +119,20 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
             </SelectContent>
         </Select>
     );
+}
+
+function moveImageFocus(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+    const grid = event.currentTarget;
+    const columns = getComputedStyle(grid).gridTemplateColumns.split(" ").length;
+    if (columns === 1) return;
+    const items = Array.from(grid.querySelectorAll<HTMLElement>('[role="option"]'));
+    const index = items.findIndex((item) => item === event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const offset = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : event.key === "ArrowUp" ? -columns : columns;
+    items[index + offset]?.focus();
 }
 
 function emptyModelLabel(config: AiConfig, capability?: ModelCapability) {

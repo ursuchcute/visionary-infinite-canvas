@@ -76,6 +76,7 @@ type HostImageParameters = {
     ratio?: string;
     imageSize?: string;
     quality?: string;
+    complexity?: string;
     optimizeChineseText?: boolean;
 };
 
@@ -93,6 +94,7 @@ export class VisionaryHostApiError extends Error {
         readonly status: number,
         message: string,
         readonly code?: string,
+        readonly retryAfterSeconds?: number,
     ) {
         super(message);
         this.name = "VisionaryHostApiError";
@@ -167,14 +169,19 @@ export function createVisionaryOperationContext(projectId: string, nodeId: strin
 }
 
 export async function exchangeVisionaryHostTicket(ticket: string, nonce: string) {
-    return hostJson<VisionaryHostExchangeResponse>("/auth/exchange", {
+    const previous = readCookie(HOST_CSRF_COOKIE);
+    const result = await hostJson<VisionaryHostExchangeResponse>("/auth/exchange", {
         method: "POST",
-        body: JSON.stringify({ ticket, protocolVersion: VISIONARY_HOST_PROTOCOL_VERSION, iframeNonce: nonce }),
+        body: JSON.stringify({ ticket, protocolVersion: VISIONARY_HOST_PROTOCOL_VERSION, iframeNonce: nonce, includeBootstrap: true }),
     });
+    // Do not enter a workspace if the browser blocked the session cookies.
+    const csrf = readCookie(HOST_CSRF_COOKIE);
+    if (result.bootstrap && (!csrf || csrf === previous)) throw new Error("浏览器未接受画布登录状态，请检查 Cookie 设置后重试。");
+    return result;
 }
 
-export async function fetchVisionaryHostBootstrap() {
-    const bootstrap = await hostJson<VisionaryHostBootstrap>("/bootstrap");
+export async function fetchVisionaryHostBootstrap(inline?: VisionaryHostBootstrap) {
+    const bootstrap = inline ?? await hostJson<VisionaryHostBootstrap>("/bootstrap");
     referenceImageDirectUploadEnabled = Boolean(bootstrap.features.referenceImageDirectUpload);
     return bootstrap;
 }
@@ -192,6 +199,7 @@ export async function quoteVisionaryHostImage(context: VisionaryHostRequestConte
 
 export async function requestVisionaryHostImage(context: VisionaryHostRequestContext, prompt: string, parameters: HostImageParameters, references: ReferenceImage[], options?: HostOperationRequestOptions) {
     const request = buildImageRequest(context, prompt, parameters);
+    if (request.model === "grok-imagine-image-2.0" && references.length > 3) throw new Error("Grok Imagine 2.0 最多支持 3 张参考图。");
     const admissionNodeId = options?.hostAdmissionNodeId || context.nodeId;
     const admissionGroupId = options?.hostAdmissionGroupId || context.clientOperationId;
     const diagnostic = createImagePreflightDiagnostic(context.clientOperationId, VISIONARY_RELEASE_VERSION, sendImagePreflightDiagnostic);
@@ -721,6 +729,7 @@ function buildImageRequest(context: VisionaryHostRequestContext, prompt: string,
         ratio: normalizeRatio(parameters.ratio),
         imageSize: normalizeImageSize(parameters.imageSize),
         quality: normalizeQuality(parameters.quality),
+        ...(normalizeHostedModel(parameters.model).startsWith("gpt-image-2.6-") ? { complexity: parameters.complexity || "medium" } : {}),
         optimizeChineseText: Boolean(parameters.optimizeChineseText),
     };
 }
@@ -1220,7 +1229,7 @@ function responseError(status: number, payload: Record<string, unknown> | null, 
     if (status === 401) return new VisionaryHostApiError(status, "画布会话已失效，请返回主站重新打开画布。");
     if (status === 403) return new VisionaryHostApiError(status, raw || "当前账号没有画布使用权限。");
     if (status === 404) return new VisionaryHostApiError(status, raw || "画布功能暂未开放。");
-    if (status === 429) return new VisionaryHostApiError(status, raw || "请求过于频繁，请稍后再试。", readString(payload?.code));
+    if (status === 429) return new VisionaryHostApiError(status, raw || "请求过于频繁，请稍后再试。", readString(payload?.code), Number(payload?.retryAfterSeconds) || 60);
     return new VisionaryHostApiError(status, raw, readString(payload?.code));
 }
 
@@ -1228,7 +1237,7 @@ function normalizeRatio(value?: string) {
     const ratio = (value || "").trim();
     if (!ratio) return "1:1";
     if (ratio.toLowerCase() === "auto") return "auto";
-    if (/^\d+:\d+$/.test(ratio)) return ratio;
+    if (/^\d+(?:[.]\d+)?:\d+(?:[.]\d+)?$/.test(ratio)) return ratio;
     const dimensions = ratio.match(/^(\d+)x(\d+)$/i);
     if (!dimensions) return "1:1";
     const width = Number(dimensions[1]);
@@ -1240,12 +1249,12 @@ function normalizeRatio(value?: string) {
 function normalizeImageSize(value?: string) {
     const size = (value || "1K").trim().toUpperCase();
     if (size === "STANDARD") return "1K";
-    return size === "2K" || size === "4K" ? size : "1K";
+    return size === "2K" || size === "4K" || size === "8K" ? size : "1K";
 }
 
 function normalizeQuality(value?: string) {
     const quality = (value || "auto").trim().toLowerCase();
-    return quality === "low" || quality === "medium" || quality === "high" ? quality : "auto";
+    return quality === "low" || quality === "medium" || quality === "high" || quality === "xhigh" || quality === "max" ? quality : "auto";
 }
 
 function greatestCommonDivisor(a: number, b: number): number {

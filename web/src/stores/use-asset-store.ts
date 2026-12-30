@@ -90,6 +90,7 @@ export async function reloadAssetStoreFromPersistence() {
     queuedAssetPersist = null;
     persistedAssetSnapshot = null;
     await useAssetStore.persist.rehydrate();
+    if (VISIONARY_HOSTED && !useAssetStore.persist.hasHydrated()) throw new Error("画布本地数据读取失败，已暂停编辑。");
 }
 
 const assetStorage: PersistStorage<AssetStore> = {
@@ -171,8 +172,18 @@ export const useAssetStore = create<AssetStore>()(
             storage: assetStorage,
             partialize: (state) => ({ assets: state.assets }) as StorageValue<AssetStore>["state"],
             skipHydration: VISIONARY_HOSTED,
+            // A newer snapshot must never become an empty writable store.
+            ...(VISIONARY_HOSTED ? { migrate: () => { throw new Error("画布数据版本不兼容，请刷新页面。"); } } : {}),
+            // Mark hosted hydration in the merge itself. A setState callback
+            // here would schedule a write even on a failed or read-only load.
+            merge: (persisted, current) => {
+                if (!VISIONARY_HOSTED) return { ...current, ...(persisted as Partial<AssetStore>) };
+                const assets = persisted === undefined ? [] : (persisted as AssetStore).assets;
+                if (!Array.isArray(assets)) throw new Error("画布本地数据格式异常");
+                return { ...current, assets, hydrated: true };
+            },
             onRehydrateStorage: () => () => {
-                useAssetStore.setState({ hydrated: true });
+                if (!VISIONARY_HOSTED) useAssetStore.setState({ hydrated: true });
             },
         },
     ),

@@ -46,6 +46,7 @@ export function buildImageGenerationMetadata(type: CanvasImageGenerationType, co
         model: config.model,
         size: config.size,
         quality: config.quality,
+        ...(config.complexity ? { complexity: config.complexity } : {}),
         ...(config.imageResolution ? { imageResolution: config.imageResolution } : {}),
         ...(config.imageAspectRatio ? { imageAspectRatio: config.imageAspectRatio } : {}),
         ...(config.background ? { background: config.background } : {}),

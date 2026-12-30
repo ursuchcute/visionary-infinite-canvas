@@ -17,6 +17,7 @@ export type VisionaryHostImageModel = {
     label?: string;
     ratios?: string[];
     imageSizes?: string[];
+    qualitiesBySize?: Record<string, string[]>;
     qualities?: string[];
 };
 
@@ -59,6 +60,7 @@ export type VisionaryHostVideoModel = {
 };
 
 export type VisionaryHostExchangeResponse = {
+    bootstrap?: VisionaryHostBootstrap;
     ok: true;
     expiresAt: string;
 };
@@ -76,6 +78,7 @@ export type VisionaryHostImageRequest = VisionaryHostRequestContext & {
     ratio: string;
     imageSize: string;
     quality: string;
+    complexity?: string;
     optimizeChineseText: boolean;
     referenceGenerationIds?: string[];
     referenceImageRefs?: string[];

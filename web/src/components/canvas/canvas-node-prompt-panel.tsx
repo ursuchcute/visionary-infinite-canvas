@@ -1,3 +1,4 @@
+import { hostedImageSelection } from "@/lib/canvas/image-families";
 import { useVisionaryHostStore } from "@/stores/use-visionary-host-store";
 import { resolveHostedVideoParameters } from "@/hosted/video-parameters";
 import { useEffect, useMemo, useState } from "react";
@@ -11,6 +12,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import {
     CanvasImageParameterControls,
+    normalizeCanvasImageModelPatch,
     resolveCanvasImageAspectRatios,
     resolveCanvasImageParameters,
     resolveCanvasImageRequestResolution,
@@ -64,6 +66,8 @@ export function CanvasNodePromptPanel({ node, isRunning, isConfirming = false, o
     const videoParameters = VISIONARY_HOSTED && mode === "video" ? resolveHostedVideoParameters(config, videoModels || [], videoReferenceCount) : null;
     const quote = mode === "video" && VISIONARY_HOSTED ? { loading: false, credits: videoParameters?.credits ?? undefined, error: videoParameters?.model.acceptingSubmissions ? undefined : "视频模型维护中" } : imageQuote;
 
+    const imageQuoteRejected = VISIONARY_HOSTED && mode === "image" && imageQuote.invalidSpec === true;
+
     // 切换节点或连线引用集合变化时恢复父层 prompt；普通输入和生成状态变化不会重建编辑器。
     useEffect(() => {
         setPrompt(node.metadata?.prompt || "");
@@ -78,7 +82,7 @@ export function CanvasNodePromptPanel({ node, isRunning, isConfirming = false, o
 
     const submit = () => {
         const text = prompt.trim();
-        if (!text || isRunning || isConfirmingHostedOperation || !modelAvailable) return;
+        if (!text || imageQuoteRejected || isRunning || isConfirmingHostedOperation || !modelAvailable) return;
         onGenerate(node.id, mode, text);
     };
 
@@ -148,7 +152,7 @@ export function CanvasNodePromptPanel({ node, isRunning, isConfirming = false, o
             />
 
             <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-1 overflow-hidden">
+                <div className={VISIONARY_HOSTED && mode === "image" ? "flex min-w-0 flex-wrap items-center gap-1" : "flex min-w-0 items-center gap-1 overflow-hidden"}>
                     <CanvasPromptLibrary onSelect={updatePrompt} />
                     {mode === "image" ? (
                         <>
@@ -186,7 +190,7 @@ export function CanvasNodePromptPanel({ node, isRunning, isConfirming = false, o
                 </div>
                 <GenerationAction
                     isRunning={isRunning}
-                    disabled={!prompt.trim() || !modelAvailable || isConfirmingHostedOperation || (VISIONARY_HOSTED && mode === "video" && (!videoParameters?.model.acceptingSubmissions || videoParameters.credits == null))}
+                    disabled={!prompt.trim() || !modelAvailable || imageQuoteRejected || isConfirmingHostedOperation || (VISIONARY_HOSTED && mode === "video" && (!videoParameters?.model.acceptingSubmissions || videoParameters.credits == null))}
                     theme={theme}
                     creditLabel={VISIONARY_HOSTED ? (isConfirmingHostedOperation ? "确认中" : !modelAvailable ? "维护中" : quote.loading ? "…" : quote.credits == null ? "--" : String(quote.credits)) : "--"}
                     creditTitle={
@@ -213,10 +217,10 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
     const defaultModel = mode === "image" ? globalConfig.imageModel : mode === "video" ? globalConfig.videoModel : mode === "audio" ? globalConfig.audioModel : globalConfig.textModel;
     const fallbackModel = VISIONARY_HOSTED ? "" : mode === "image" ? defaultConfig.imageModel : mode === "video" ? defaultConfig.videoModel : mode === "audio" ? defaultConfig.audioModel : defaultConfig.textModel;
     const currentModel = node.metadata?.model;
-    const model = currentModel && modelMatchesCapability(globalConfig, currentModel, mode) ? currentModel : defaultModel && modelMatchesCapability(globalConfig, defaultModel, mode) ? defaultModel : fallbackModel;
+    const model = VISIONARY_HOSTED && mode === "image" ? hostedImageSelection(globalConfig, currentModel) : currentModel && modelMatchesCapability(globalConfig, currentModel, mode) ? currentModel : defaultModel && modelMatchesCapability(globalConfig, defaultModel, mode) ? defaultModel : fallbackModel;
     const quality = node.metadata?.quality || (mode === "image" ? "auto" : globalConfig.quality || defaultConfig.quality);
-    const ratioOptions = mode === "image" ? resolveCanvasImageAspectRatios(globalConfig, model) : [];
-    const resolvedImageParameters = mode === "image" ? resolveCanvasImageParameters(node.metadata, ratioOptions) : null;
+    const ratioOptions = mode === "image" && !VISIONARY_HOSTED ? resolveCanvasImageAspectRatios(globalConfig, model) : [];
+    const resolvedImageParameters = mode === "image" && !VISIONARY_HOSTED ? resolveCanvasImageParameters(node.metadata, ratioOptions) : null;
     const displayedImageResolution = resolvedImageParameters && shouldUseStandardCanvasImageResolution(model) ? "standard" : resolvedImageParameters?.resolution;
     const imageResolution = displayedImageResolution ? resolveCanvasImageRequestResolution(globalConfig, model, displayedImageResolution) : undefined;
     const imageAspectRatio = resolvedImageParameters?.ratio;
@@ -227,6 +231,7 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         size: mode === "image" && imageResolution && imageAspectRatio ? resolveCanvasImageSize(imageResolution, imageAspectRatio) : node.metadata?.size || (mode === "image" ? "1:1" : globalConfig.size || defaultConfig.size),
         imageResolution: imageResolution || node.metadata?.imageResolution,
         imageAspectRatio: imageAspectRatio || node.metadata?.imageAspectRatio,
+        ...(VISIONARY_HOSTED && mode === "image" ? normalizeCanvasImageModelPatch(globalConfig, node?.metadata, model) : {}),
         background: node.metadata?.background ?? globalConfig.background ?? defaultConfig.background,
         videoSeconds: node.metadata?.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds,
         vquality: node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality,
@@ -237,28 +242,6 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         audioSpeed: node.metadata?.audioSpeed || globalConfig.audioSpeed || defaultConfig.audioSpeed,
         audioInstructions: node.metadata?.audioInstructions || globalConfig.audioInstructions || defaultConfig.audioInstructions,
         count: String(node.metadata?.count || (mode === "image" ? globalConfig.canvasImageCount || globalConfig.count : globalConfig.count) || defaultConfig.count),
-    };
-}
-
-export function normalizeCanvasImageModelPatch(globalConfig: AiConfig, metadata: CanvasNodeMetadata | undefined, model: string): Partial<CanvasNodeMetadata> {
-    const ratioOptions = resolveCanvasImageAspectRatios(globalConfig, model);
-    const current = resolveCanvasImageParameters(metadata, ratioOptions);
-    const displayedResolution = shouldUseStandardCanvasImageResolution(model) ? "standard" : current.resolution;
-    const imageResolution = resolveCanvasImageRequestResolution(globalConfig, model, displayedResolution);
-    const imageAspectRatio = current.ratio;
-    const nextMetadata: CanvasNodeMetadata = {
-        ...metadata,
-        model,
-        imageResolution,
-        imageAspectRatio,
-        size: resolveCanvasImageSize(imageResolution, imageAspectRatio),
-    };
-    return {
-        model,
-        imageResolution,
-        imageAspectRatio,
-        size: nextMetadata.size,
-        quality: shouldHideCanvasImageQuality(model, nextMetadata) ? "auto" : metadata?.quality || globalConfig.quality || "auto",
     };
 }
 

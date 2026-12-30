@@ -1,3 +1,4 @@
+import { CanvasNodeImage } from "./canvas-node-image";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { AlignLeft, ChevronRight, Group, Image as ImageIcon, Music2, Plus, Puzzle, RefreshCw, Star, Video } from "lucide-react";
@@ -739,12 +740,14 @@ function ImageContent({
     return (
         <BatchFrame batchCount={isBatchRoot ? batchCount : 0} batchExpanded={batchExpanded} batchOpening={batchOpening} batchRecovering={batchRecovering} onToggleBatch={onToggleBatch}>
             <div className="h-full w-full overflow-hidden rounded-3xl">
-                <img
+                <CanvasNodeImage
+                    key={node.metadata!.content!}
                     src={node.metadata!.content!}
                     alt={node.title}
-                    draggable={false}
-                    onDragStart={(event) => event.preventDefault()}
-                    className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
+                    freeResize={node.metadata?.freeResize}
+                    large={node.metadata?.imageResolution === "8k" ||
+                        Math.max(node.metadata?.naturalWidth ?? 0, node.metadata?.naturalHeight ?? 0) > 4096 ||
+                        (node.metadata?.bytes ?? 0) > 32 * 1024 * 1024}
                 />
             </div>
             {isBatchRoot ? (
